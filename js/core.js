@@ -190,17 +190,24 @@ export function parseScheduleCsv(text) {
 
 // ---------- 設定 JSON（不含照片本體） ----------
 export function buildConfigExport(state) {
+  const { semesters, currentSemesterId } = migrateToSemesters(state);
+  const current = semesters.find(x => x.id === currentSemesterId) || semesters[0];
   return {
-    app: 'class-photo-organizer', version: 1, exportedAt: new Date().toISOString(),
-    subjects: state.subjects || [], slots: state.slots || [],
+    app: 'class-photo-organizer', version: 2, exportedAt: new Date().toISOString(),
+    semesters, currentSemesterId,
+    // 舊版相容欄位：目前學期的科目/課表/匯入紀錄
+    subjects: current.subjects, slots: current.slots,
     settings: state.settings || {}, checkins: state.checkins || [], aliases: state.aliases || {},
-    importedMediaIds: state.importedMediaIds || [],
+    importedMediaIds: current.importedMediaIds,
   };
 }
 export function parseConfigImport(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== 'object') throw new Error('檔案格式不正確');
-  if (!Array.isArray(data.subjects) || !Array.isArray(data.slots)) throw new Error('缺少 subjects / slots 欄位');
+  const hasSemesters = Array.isArray(data.semesters) && data.semesters.length > 0;
+  if (!hasSemesters && (!Array.isArray(data.subjects) || !Array.isArray(data.slots))) {
+    throw new Error('缺少 subjects / slots 欄位');
+  }
   const aliases = {};
   if (data.aliases && typeof data.aliases === 'object') {
     for (const [s, t] of Object.entries(data.aliases)) {
@@ -209,14 +216,17 @@ export function parseConfigImport(text) {
       }
     }
   }
+  const migrated = migrateToSemesters(data);
+  const current = migrated.semesters.find(x => x.id === migrated.currentSemesterId) || migrated.semesters[0];
   return {
-    subjects: data.subjects.filter(s => s && s.id && s.name),
-    slots: data.slots.filter(s => s && s.weekday >= 1 && s.weekday <= 7 && Array.isArray(s.subjectIds)),
-    settings: (data.settings && typeof data.settings === 'object') ? data.settings : {},
+    semesters: migrated.semesters, currentSemesterId: migrated.currentSemesterId,
+    subjects: current.subjects,
+    slots: current.slots,
+    settings: (data.settings && typeof data.settings === 'object')
+      ? { ...data.settings, importRange: normalizeImportRange(data.settings.importRange) } : {},
     checkins: Array.isArray(data.checkins) ? data.checkins.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
     aliases,
-    importedMediaIds: Array.isArray(data.importedMediaIds)
-      ? data.importedMediaIds.filter(x => typeof x === 'string' || typeof x === 'number').map(String) : [],
+    importedMediaIds: current.importedMediaIds,
   };
 }
 
@@ -385,4 +395,171 @@ export function filterClassTimeItems(items, slots, bufferMinutes = 10, resolveId
     const ms = it.dateTaken ?? it.captureTime;
     return Number.isFinite(ms) && ms > 0 && isClassTime(new Date(ms), slots, bufferMinutes, resolveId);
   });
+}
+
+// ---------- 一鍵匯入日期範圍 ----------
+// range: {mode:'semester'|'30d'|'90d'|'custom'|'all', customDate:'YYYY-MM-DD'}
+// 預設本學期，避免一次把多年前的舊照片全部匯入。
+export const IMPORT_RANGE_MODES = ['semester', '30d', '90d', 'custom', 'all'];
+export const DEFAULT_IMPORT_RANGE = { mode: 'semester', customDate: '' };
+
+/** 驗證/正規化匯入範圍設定；不合法一律退回預設（本學期）。 */
+export function normalizeImportRange(raw) {
+  if (!raw || typeof raw !== 'object' || !IMPORT_RANGE_MODES.includes(raw.mode)) {
+    return { ...DEFAULT_IMPORT_RANGE };
+  }
+  const customDate = /^\d{4}-\d{2}-\d{2}$/.test(raw.customDate || '') ? raw.customDate : '';
+  if (raw.mode === 'custom' && !customDate) return { ...DEFAULT_IMPORT_RANGE };
+  return { mode: raw.mode, customDate };
+}
+
+/** 本學期起始日（本機 00:00）：9–1 月為上學期（起始 9/1，1 月屬前一年 9/1），2–8 月為下學期（起始 2/1）。 */
+export function semesterStartDate(now = new Date()) {
+  const y = now.getFullYear(), m = now.getMonth() + 1;
+  if (m >= 9) return new Date(y, 8, 1);
+  if (m === 1) return new Date(y - 1, 8, 1);
+  return new Date(y, 1, 1);
+}
+
+/**
+ * 範圍起始時間（ms，本機 00:00，含當天）；'all' 回傳 null（不限制）。
+ * 最近 N 天含今天共 N 個日曆天。
+ */
+export function importRangeStartMs(range, now = new Date()) {
+  const r = normalizeImportRange(range);
+  if (r.mode === 'all') return null;
+  if (r.mode === 'semester') return semesterStartDate(now).getTime();
+  if (r.mode === '30d' || r.mode === '90d') {
+    const days = r.mode === '30d' ? 30 : 90;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)).getTime();
+  }
+  const [y, m, d] = r.customDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  // 擋 2026-02-31 這類溢位日期
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+    return semesterStartDate(now).getTime();
+  }
+  return dt.getTime();
+}
+
+/** ms 是否在範圍內（起始日當天含；無效時間戳視為範圍外）。 */
+export function isWithinImportRange(ms, range, now = new Date()) {
+  const start = importRangeStartMs(range, now);
+  if (start === null) return true;
+  return Number.isFinite(ms) && ms >= start;
+}
+
+/** items → {kept, skipped}，依 dateTaken/captureTime 篩日期範圍。 */
+export function filterByImportRange(items, range, now = new Date()) {
+  const kept = [], skipped = [];
+  for (const it of items || []) {
+    const ms = it.dateTaken ?? it.captureTime;
+    (isWithinImportRange(ms, range, now) ? kept : skipped).push(it);
+  }
+  return { kept, skipped };
+}
+
+// ---------- 學期工作區 ----------
+// 每學期各自的科目、課表、匯入紀錄；照片以 semesterId 歸屬學期。
+// 別名、簽到、設定為全域共用。舊版資料（無 semesters）自動遷移為「本學期」。
+export const DEFAULT_SEMESTER_ID = 'semester-1';
+export const DEFAULT_SEMESTER_NAME = '本學期';
+
+const cleanSubjects = list => (Array.isArray(list) ? list.filter(x => x && x.id && x.name) : []);
+const cleanSlots = list => (Array.isArray(list)
+  ? list.filter(x => x && x.weekday >= 1 && x.weekday <= 7 && Array.isArray(x.subjectIds)) : []);
+const cleanMediaIds = list => (Array.isArray(list)
+  ? [...new Set(list.filter(x => typeof x === 'string' || typeof x === 'number').map(String))] : []);
+
+export function makeSemester(id, name, data = {}) {
+  return {
+    id: String(id || DEFAULT_SEMESTER_ID),
+    name: String(name || '').trim() || DEFAULT_SEMESTER_NAME,
+    subjects: cleanSubjects(data.subjects),
+    slots: cleanSlots(data.slots),
+    importedMediaIds: cleanMediaIds(data.importedMediaIds),
+  };
+}
+
+/**
+ * 把任意舊/新 state 正規化為 {semesters, currentSemesterId}。
+ * 舊版（subjects/slots/importedMediaIds 在頂層）→ 包成第一個學期「本學期」，資料不遺失。
+ * 已有 semesters → 驗證每學期欄位、去重 id、current 不存在時退回第一個。
+ */
+export function migrateToSemesters(saved) {
+  const src = (saved && typeof saved === 'object') ? saved : {};
+  if (Array.isArray(src.semesters) && src.semesters.length) {
+    const seen = new Set();
+    const semesters = [];
+    for (const raw of src.semesters) {
+      if (!raw || typeof raw !== 'object') continue;
+      let id = String(raw.id || `semester-${semesters.length + 1}`);
+      while (seen.has(id)) id = `${id}-x`;
+      seen.add(id);
+      semesters.push(makeSemester(id, raw.name, raw));
+    }
+    if (semesters.length) {
+      const currentSemesterId = semesters.some(x => x.id === src.currentSemesterId)
+        ? src.currentSemesterId : semesters[0].id;
+      return { semesters, currentSemesterId };
+    }
+  }
+  const first = makeSemester(DEFAULT_SEMESTER_ID, DEFAULT_SEMESTER_NAME, src);
+  return { semesters: [first], currentSemesterId: first.id };
+}
+
+/** 某學期的照片（隔離：A 學期照片不會出現在 B 學期）。 */
+export function photosForSemester(photos, semesterId) {
+  return (photos || []).filter(p => p && p.semesterId === semesterId);
+}
+
+/**
+ * 舊照片（無 semesterId 或指向不存在的學期）歸入指定學期。
+ * 回傳 {photos: 新陣列（只複製有改的）, changed: 被改的照片（呼叫端回存）}。
+ * 星號/備註/手動分類等欄位原樣保留。
+ */
+export function assignLegacyPhotos(photos, semesterId, validSemesterIds = null) {
+  const valid = validSemesterIds ? new Set(validSemesterIds) : null;
+  const changed = [];
+  const out = (photos || []).map(p => {
+    if (p && p.semesterId && (!valid || valid.has(p.semesterId))) return p;
+    const next = { ...p, semesterId };
+    changed.push(next);
+    return next;
+  });
+  return { photos: out, changed };
+}
+
+/**
+ * 刪除整個學期：只刪該學期照片與課表/科目，其他學期不受影響。
+ * 刪到剩最後一個時，重置為空的「本學期」（App 永遠至少有一個學期）。
+ * 回傳 {semesters, currentSemesterId, photos, removedPhotoIds}，不改原陣列。
+ */
+export function deleteSemesterData(semesters, photos, semesterId, currentSemesterId) {
+  const removedPhotoIds = photosForSemester(photos, semesterId).map(p => p.id);
+  const keptPhotos = (photos || []).filter(p => !p || p.semesterId !== semesterId);
+  let nextSemesters = (semesters || []).filter(x => x.id !== semesterId);
+  if (!nextSemesters.length) nextSemesters = [makeSemester(DEFAULT_SEMESTER_ID, DEFAULT_SEMESTER_NAME)];
+  const nextCurrent = nextSemesters.some(x => x.id === currentSemesterId)
+    ? currentSemesterId : nextSemesters[0].id;
+  return { semesters: nextSemesters, currentSemesterId: nextCurrent, photos: keptPhotos, removedPhotoIds };
+}
+
+// ---------- 批次選取 ----------
+/** 切換單張選取，回傳新 Set（不改原集合）。 */
+export function toggleSelected(selected, id) {
+  const next = new Set(selected || []);
+  if (next.has(id)) next.delete(id); else next.add(id);
+  return next;
+}
+/** 全選本頁：把 list 全部 id 加入選取（保留既有選取）。 */
+export function selectAllInList(selected, list) {
+  const next = new Set(selected || []);
+  for (const p of list || []) if (p && p.id != null) next.add(p.id);
+  return next;
+}
+/** 本頁是否已全選（空清單視為未全選）。 */
+export function isAllSelected(selected, list) {
+  const ids = (list || []).filter(p => p && p.id != null).map(p => p.id);
+  return ids.length > 0 && ids.every(id => selected && selected.has(id));
 }

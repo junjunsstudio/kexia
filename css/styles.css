@@ -437,3 +437,18 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .dup-row:last-child{border-bottom:0}
 .dup-row img{width:64px;height:48px;object-fit:cover;border-radius:8px;flex:none;background:var(--surface-2)}
 .dup-row>div{min-width:0;overflow-wrap:anywhere}
+
+/* ---------- 學期列 / 批次列 ---------- */
+.semester-bar{
+  display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+  padding:.7rem .85rem;margin-bottom:.85rem;
+}
+.semester-bar select{flex:1;min-width:8rem}
+.semester-bar .muted{flex-basis:100%}
+.batch-bar{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.batch-bar select{flex:1;min-width:7rem}
+.btn.danger-outline{
+  background:transparent;border:1px solid color-mix(in srgb,var(--danger,#e5484d) 65%,transparent);
+  color:var(--danger,#ff8589);font-weight:650;
+}

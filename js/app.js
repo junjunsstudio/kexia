@@ -4,20 +4,39 @@ import {
   resolveAliasName, validateAlias,
   computeStreak, localDateKey, parseExifDateTimeOriginal, weekdayOf, timeToMinutes,
   fallbackFingerprint, findDuplicateGroups, mergeDuplicateMetadata, filterClassTimeItems,
+  normalizeImportRange, importRangeStartMs, isWithinImportRange, filterByImportRange,
+  migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
+  toggleSelected, selectAllInList, isAllSelected,
 } from './core.js';
 import * as db from './db.js';
 import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
+const APP_VERSION = '1.2';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
 
 let state = {
-  subjects: [], slots: [], checkins: [], aliases: {}, importedMediaIds: [],
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '', onlyClassTimeManual: false },
+  semesters: [{ id: 'semester-1', name: '本學期', subjects: [], slots: [], importedMediaIds: [] }],
+  currentSemesterId: 'semester-1',
+  // 目前學期的鏡像參照（與 semesters 內同一份資料，方便既有邏輯直接用）
+  subjects: [], slots: [], importedMediaIds: [],
+  checkins: [], aliases: {},
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } },
 };
+const currentSemester = () => state.semesters.find(x => x.id === state.currentSemesterId) || state.semesters[0];
+const semPhotos = () => photosForSemester(photos, state.currentSemesterId);
+function syncSemesterMirrors() {
+  const sem = currentSemester();
+  if (sem) { sem.subjects = state.subjects; sem.slots = state.slots; sem.importedMediaIds = state.importedMediaIds; }
+}
+function loadSemesterMirrors() {
+  const sem = currentSemester();
+  state.currentSemesterId = sem.id;
+  state.subjects = sem.subjects; state.slots = sem.slots; state.importedMediaIds = sem.importedMediaIds;
+}
 let photos = []; // {id, blob, thumbBlob, captureTime(ms), source, subjectIds, primarySubjectId, manualOverride, starred, note, name}
 const urlCache = new Map();
 const ui = {
@@ -41,6 +60,26 @@ const resolveSubjectId = id => {
   return target ? target.id : id;
 };
 const classify = (date) => classifyPhoto(date, state.slots, state.settings.buffer, resolveSubjectId);
+const importRange = () => normalizeImportRange(state.settings.importRange);
+const RANGE_LABEL = { semester: '本學期', '30d': '最近 30 天', '90d': '最近 90 天', custom: '自訂日期', all: '全部' };
+function rangeStartLabel(range = importRange()) {
+  const start = importRangeStartMs(range);
+  if (start === null) return '全部（不限制日期）';
+  return `${RANGE_LABEL[range.mode]}（${localDateKey(new Date(start))} 起）`;
+}
+function rangeOptionsHtml(name, range) {
+  return [['semester', '本學期', '上學期自 9/1、下學期自 2/1 起算（預設，避免匯入多年前的舊照片）'],
+          ['30d', '最近 30 天', '含今天共 30 天'],
+          ['90d', '最近 90 天', '含今天共 90 天'],
+          ['custom', '自訂起始日期', '只匯入這天（含）之後拍的照片'],
+          ['all', '全部', '不限制日期，相簿裡上課時間的照片全都會列入']]
+    .map(([v, label, desc]) => `<label class="option-row">
+      <input type="radio" name="${name}" value="${v}" ${range.mode === v ? 'checked' : ''}>
+      <span style="display:block"><strong>${label}</strong><span>${desc}</span></span></label>`).join('')
+    + `<div class="field"><label>自訂起始日期</label>
+       <input type="date" class="range-custom-date" value="${esc(range.customDate || '')}"
+         ${range.mode === 'custom' ? '' : 'disabled'} aria-label="自訂起始日期"></div>`;
+}
 const ICONS = {
   calendar: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   camera: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/></svg>',
@@ -57,7 +96,11 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 3200);
 }
-async function saveState() { await db.kvSet('state', state); }
+async function saveState() {
+  syncSemesterMirrors();
+  const { subjects, slots, importedMediaIds, ...persist } = state; // 鏡像不重複存
+  await db.kvSet('state', persist);
+}
 function photoUrl(p, thumb = false) {
   const key = p.id + (thumb ? ':t' : '');
   if (!urlCache.has(key)) urlCache.set(key, URL.createObjectURL(thumb && p.thumbBlob ? p.thumbBlob : p.blob));
@@ -108,14 +151,16 @@ function render() {
   else if (ui.view === 'subject') v.innerHTML = subjectHtml(), bindSubject();
   else if (ui.view === 'today') v.innerHTML = todayHtml(), bindToday();
   else if (ui.view === 'timetable') v.innerHTML = timetableHtml(), bindTimetable();
-  else if (ui.view === 'starred') v.innerHTML = starredHtml(), bindPhotoGrid();
+  else if (ui.view === 'starred') v.innerHTML = starredHtml(), bindStarred();
   else if (ui.view === 'settings') v.innerHTML = settingsHtml(), bindSettings();
 }
 
 // ---------- 首頁：科目卡片 ----------
 function photosOfSubject(id) {
-  if (id === 'unclassified') return photos.filter(p => !p.subjectIds.length);
-  return photos.filter(p => p.subjectIds.includes(id));
+  const list = semPhotos();
+  if (id === 'all') return list;
+  if (id === 'unclassified') return list.filter(p => !p.subjectIds.length);
+  return list.filter(p => p.subjectIds.includes(id));
 }
 function slotSummary(subjectId) {
   const list = state.slots.filter(s => s.subjectIds.includes(subjectId))
@@ -125,8 +170,9 @@ function slotSummary(subjectId) {
     + (list.length > 3 ? ` 等 ${list.length} 堂` : '');
 }
 function homeHtml() {
-  const archived = photos.filter(p => p.subjectIds.length).length;
-  const unclassified = photos.length - archived;
+  const mine = semPhotos();
+  const archived = mine.filter(p => p.subjectIds.length).length;
+  const unclassified = mine.length - archived;
   const q = ui.search.trim();
   const subjects = visibleSubjects().filter(s => !q || s.name.includes(q) || (s.note || '').includes(q));
   const cards = subjects.map(s => {
@@ -145,6 +191,14 @@ function homeHtml() {
   return `
   <div class="page-head"><h1>我的課堂照片</h1>
   <p>拍照後匯入，依課表自動歸檔。照片只存在這台裝置，不上傳。</p></div>
+  <div class="semester-bar">
+    <label for="semesterSelect"><strong>目前學期</strong></label>
+    <select id="semesterSelect" aria-label="切換學期">
+      ${state.semesters.map(x => `<option value="${x.id}" ${x.id === state.currentSemesterId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+    </select>
+    <button class="btn small" id="semesterManageBtn">學期管理</button>
+    <span class="muted small">每學期各自的課表、科目與照片；匯入作用於目前學期。</span>
+  </div>
   <div class="stats">
     <div class="stat"><b>${visibleSubjects().length}</b><span>科目資料夾</span></div>
     <div class="stat"><b>${archived}</b><span>已歸檔照片</span></div>
@@ -152,10 +206,13 @@ function homeHtml() {
   </div>
   <div class="quick-panel">
     <button class="btn primary block" id="oneClickImportBtn">一鍵匯入上課照片</button>
-    <p class="muted small">掃描相機相簿，只挑上課時間（含緩衝 ${state.settings.buffer} 分鐘）拍的照片匯入；已匯入過的自動跳過。只在本機比對，不上傳。</p>
+    <p class="muted small">掃描相機相簿，只挑上課時間（含緩衝 ${state.settings.buffer} 分鐘）拍的照片匯入；範圍：${rangeStartLabel()}，可在設定或匯入確認視窗調整。已匯入過的自動跳過。只在本機比對，不上傳；APK 安裝時經 Google Play 安全防護掃描。</p>
     <label class="check-row"><input type="checkbox" id="onlyClassTimeCheck" ${state.settings.onlyClassTimeManual ? 'checked' : ''}>
-      <span>手動選照片時，只匯入上課時間的照片（非上課時間自動濾掉）</span></label>
-    <button class="btn small" id="dupCleanupBtn">整理重複照片</button>
+      <span>手動選照片時，只匯入上課時間且在匯入範圍內的照片（其餘自動濾掉）</span></label>
+    <div class="row">
+      <button class="btn danger-outline" id="batchDeleteEntryBtn">批次刪除／整理照片</button>
+      <button class="btn small" id="dupCleanupBtn">整理重複照片</button>
+    </div>
   </div>
   <div class="toolbar">
     <input class="searchbar" id="search" type="search" placeholder="搜尋科目或教室…" value="${esc(ui.search)}" aria-label="搜尋科目">
@@ -184,6 +241,9 @@ function bindHome() {
     const s2 = $('#search'); s2.focus(); s2.setSelectionRange(pos, pos); };
   $('#oneClickImportBtn').onclick = oneClickImport;
   $('#dupCleanupBtn').onclick = duplicateCleanup;
+  $('#batchDeleteEntryBtn').onclick = () => { navigate('subject', 'all'); ui.batch = true; render(); };
+  $('#semesterSelect').onchange = e => switchSemester(e.target.value);
+  $('#semesterManageBtn').onclick = semesterManageModal;
   $('#onlyClassTimeCheck').onchange = async e => {
     state.settings.onlyClassTimeManual = e.target.checked; await saveState();
     toast(e.target.checked ? '手動匯入將只保留上課時間的照片' : '手動匯入不再過濾時間');
@@ -196,7 +256,7 @@ function bindHome() {
 
 async function reclassifyUnclassified() {
   let moved = 0;
-  for (const p of photos) {
+  for (const p of semPhotos()) {
     if (!shouldReclassify(p)) continue;
     const r = classify(new Date(p.captureTime));
     if (r.subjectIds.length) {
@@ -227,32 +287,77 @@ function photoGridHtml(list) {
 function bindPhotoGrid() {
   document.querySelectorAll('[data-photo]').forEach(el => el.onclick = e => {
     if (ui.batch) {
-      const id = el.dataset.photo;
-      ui.selected.has(id) ? ui.selected.delete(id) : ui.selected.add(id);
+      ui.selected = toggleSelected(ui.selected, el.dataset.photo);
       render(); return;
     }
     lightbox(el.dataset.photo);
   });
 }
-function subjectHtml() {
-  const isUn = ui.subjectId === 'unclassified';
-  const s = isUn ? { name: '未分類照片', emoji: '🗃️', color: '#9aa0b5' } : subjectById(ui.subjectId);
-  if (!s) return emptyState('folder', '找不到這個科目', '它可能已被刪除。', '<button class="btn" onclick="location.reload()">回首頁</button>');
-  const list = photosOfSubject(ui.subjectId);
-  return `
-  <div class="row"><button class="btn ghost" id="backBtn">← 科目</button><div class="spacer"></div>
-    ${isUn ? '' : '<button class="btn small" id="editSubjectBtn">編輯科目</button>'}
-    <button class="btn small" id="sortBtn">${ui.sortDesc ? '新到舊 ↓' : '舊到新 ↑'}</button>
-    <button class="btn small" id="batchBtn">${ui.batch ? '完成整理' : '批次整理'}</button></div>
-  <div class="page-head" style="margin-top:.6rem"><h1><span class="dot" style="background:${s.color};display:inline-block;vertical-align:middle"></span> ${esc(s.name)}</h1>
-  <p>${isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 張</p></div>
-  ${ui.batch ? `<div class="panel row"><strong>已選 ${ui.selected.size} 張</strong>
+
+/** 共用批次列：全選本頁、已選張數、批次移動、批次刪除（二次確認）。 */
+function batchBarHtml(list) {
+  if (!ui.batch) return '';
+  const all = isAllSelected(ui.selected, list);
+  return `<div class="panel batch-bar">
+    <strong>已選 ${ui.selected.size} 張</strong>
+    <button class="btn small" id="batchSelectAllBtn" ${list.length ? '' : 'disabled'}>${all ? '取消全選' : '全選本頁'}</button>
     <select id="batchMoveTarget" aria-label="移動到科目">
       <option value="">移動到…</option><option value="unclassified">未分類</option>
       ${visibleSubjects().map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}
     </select>
-    <button class="btn small" id="batchMoveBtn">移動</button>
-    <button class="btn small danger" id="batchDeleteBtn">刪除 App 內副本</button></div>` : ''}
+    <button class="btn small" id="batchMoveBtn">批次移動</button>
+    <button class="btn small danger" id="batchDeleteBtn">批次刪除（${ui.selected.size}）</button>
+    <span class="muted small">刪除只刪 App 內副本，不動相簿原圖。</span>
+  </div>`;
+}
+function bindBatchBar(list) {
+  const allBtn = $('#batchSelectAllBtn');
+  if (allBtn) allBtn.onclick = () => {
+    ui.selected = isAllSelected(ui.selected, list)
+      ? new Set([...ui.selected].filter(id => !list.some(p => p.id === id)))
+      : selectAllInList(ui.selected, list);
+    render();
+  };
+  const moveBtn = $('#batchMoveBtn');
+  if (moveBtn) moveBtn.onclick = async () => {
+    const target = $('#batchMoveTarget').value;
+    if (!target || !ui.selected.size) return toast('先選照片和目標科目');
+    const n = ui.selected.size;
+    for (const p of semPhotos().filter(p => ui.selected.has(p.id))) {
+      p.subjectIds = target === 'unclassified' ? [] : [target];
+      p.primarySubjectId = target === 'unclassified' ? null : target;
+      p.manualOverride = true; await db.photoPut(p);
+    }
+    toast(`已移動 ${n} 張`); ui.selected.clear(); render();
+  };
+  const delBtn = $('#batchDeleteBtn');
+  if (delBtn) delBtn.onclick = async () => {
+    if (!ui.selected.size) return toast('先選要刪除的照片');
+    const n = ui.selected.size;
+    if (!await confirmModal('批次刪除照片',
+      `確定刪除選取的 <strong>${n} 張</strong>照片？<br>只刪除 App 內的副本，不影響你相簿裡的原圖，刪除後無法復原。`,
+      `刪除 ${n} 張`)) return;
+    for (const id of [...ui.selected]) await deletePhoto(id);
+    ui.selected.clear(); toast(`已刪除 ${n} 張`); render();
+  };
+}
+
+function subjectHtml() {
+  const isUn = ui.subjectId === 'unclassified';
+  const isAll = ui.subjectId === 'all';
+  const s = isAll ? { name: '全部照片', color: '#7c3aed' }
+    : isUn ? { name: '未分類照片', emoji: '🗃️', color: '#9aa0b5' } : subjectById(ui.subjectId);
+  if (!s) return emptyState('folder', '找不到這個科目', '它可能已被刪除。', '<button class="btn" onclick="location.reload()">回首頁</button>');
+  const list = photosOfSubject(ui.subjectId);
+  return `
+  <div class="row"><button class="btn ghost" id="backBtn">← 科目</button><div class="spacer"></div>
+    ${isUn || isAll ? '' : '<button class="btn small" id="editSubjectBtn">編輯科目</button>'}
+    <button class="btn small" id="sortBtn">${ui.sortDesc ? '新到舊 ↓' : '舊到新 ↑'}</button>
+    <button class="btn danger-outline" id="batchBtn">${ui.batch ? '完成整理' : '批次刪除／整理'}</button></div>
+  <div class="page-head" style="margin-top:.6rem"><h1><span class="dot" style="background:${s.color};display:inline-block;vertical-align:middle"></span> ${esc(s.name)}</h1>
+  <p>${isAll ? `「${esc(currentSemester().name)}」的全部照片，可批次刪除或移動。`
+    : isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 張</p></div>
+  ${batchBarHtml(list)}
   ${photoGridHtml(list)}`;
 }
 function bindSubject() {
@@ -262,24 +367,7 @@ function bindSubject() {
   const edit = $('#editSubjectBtn');
   if (edit) edit.onclick = () => subjectModal(subjectById(ui.subjectId));
   bindPhotoGrid();
-  const moveBtn = $('#batchMoveBtn');
-  if (moveBtn) moveBtn.onclick = async () => {
-    const target = $('#batchMoveTarget').value;
-    if (!target || !ui.selected.size) return toast('先選照片和目標科目');
-    for (const p of photos.filter(p => ui.selected.has(p.id))) {
-      p.subjectIds = target === 'unclassified' ? [] : [target];
-      p.primarySubjectId = target === 'unclassified' ? null : target;
-      p.manualOverride = true; await db.photoPut(p);
-    }
-    toast(`已移動 ${ui.selected.size} 張`); ui.selected.clear(); render();
-  };
-  const delBtn = $('#batchDeleteBtn');
-  if (delBtn) delBtn.onclick = async () => {
-    if (!ui.selected.size) return toast('先選照片');
-    if (!await confirmModal('刪除照片', `確定刪除選取的 ${ui.selected.size} 張？<br>只刪除 App 內的副本，不影響你相簿裡的原圖。`, '刪除')) return;
-    for (const id of ui.selected) await deletePhoto(id);
-    ui.selected.clear(); toast('已刪除'); render();
-  };
+  bindBatchBar(photosOfSubject(ui.subjectId));
 }
 async function deletePhoto(id) {
   photos = photos.filter(p => p.id !== id);
@@ -287,9 +375,121 @@ async function deletePhoto(id) {
   await db.photoDelete(id);
 }
 function starredHtml() {
-  const list = photos.filter(p => p.starred);
-  return `<div class="page-head"><h1>重點筆記</h1><p>所有標記星號的照片，考前一次複習。共 ${list.length} 張。</p></div>
+  const list = semPhotos().filter(p => p.starred);
+  return `<div class="row"><div class="spacer"></div>
+    <button class="btn danger-outline" id="batchBtn">${ui.batch ? '完成整理' : '批次刪除／整理'}</button></div>
+    <div class="page-head" style="margin-top:.6rem"><h1>重點筆記</h1><p>「${esc(currentSemester().name)}」標記星號的照片，考前一次複習。共 ${list.length} 張。</p></div>
+    ${batchBarHtml(list)}
     ${list.length ? photoGridHtml(list) : emptyState('star', '還沒有重點筆記', '打開任一張照片，按「標記重點」，考前就能在這裡一次複習。')}`;
+}
+function bindStarred() {
+  const list = semPhotos().filter(p => p.starred);
+  $('#batchBtn').onclick = () => { ui.batch = !ui.batch; ui.selected.clear(); render(); };
+  bindPhotoGrid();
+  bindBatchBar(list);
+}
+
+// ---------- 學期工作區 ----------
+async function switchSemester(id) {
+  if (!state.semesters.some(x => x.id === id) || id === state.currentSemesterId) { render(); return; }
+  syncSemesterMirrors();
+  state.currentSemesterId = id;
+  loadSemesterMirrors();
+  ui.batch = false; ui.selected.clear(); ui.search = '';
+  await saveState();
+  toast(`已切換到「${currentSemester().name}」`);
+  navigate('home');
+}
+
+function semesterManageModal() {
+  syncSemesterMirrors();
+  const rows = state.semesters.map(sem => {
+    const count = photosForSemester(photos, sem.id).length;
+    const isCurrent = sem.id === state.currentSemesterId;
+    return `<div class="dup-row"><div style="flex:1">
+      <strong>${esc(sem.name)}</strong>${isCurrent ? ' <span class="badge">目前學期</span>' : ''}
+      <div class="muted small">${sem.subjects.length} 個科目 · ${sem.slots.length} 個課表時段 · ${count} 張照片</div></div>
+      ${isCurrent ? '' : `<button class="btn small" data-sem-switch="${sem.id}">切換</button>`}
+      <button class="btn small" data-sem-rename="${sem.id}">改名</button>
+      <button class="btn small danger" data-sem-delete="${sem.id}">刪除</button></div>`;
+  }).join('');
+  const { root, close } = openModal(`<h2>學期管理</h2>
+    <p class="muted small">每學期各自的課表、科目、照片與匯入紀錄，互不干擾；科目別名全域共用。
+    新學期開始時新增一個（例如 115-2），舊學期照片完整保留。</p>
+    <div class="dup-list">${rows}</div>
+    <div class="field"><label>新增學期</label>
+      <div class="row"><input id="newSemesterName" placeholder="例如：115-2" style="flex:1" aria-label="新學期名稱">
+      <button class="btn primary" id="addSemesterBtn">新增並切換</button></div></div>
+    <div class="actions"><button class="btn" data-act="cancel">關閉</button></div>`);
+  root.querySelector('[data-act=cancel]').onclick = close;
+  root.querySelectorAll('[data-sem-switch]').forEach(b => b.onclick = async () => {
+    close(); await switchSemester(b.dataset.semSwitch);
+  });
+  root.querySelectorAll('[data-sem-rename]').forEach(b => b.onclick = () => {
+    const sem = state.semesters.find(x => x.id === b.dataset.semRename);
+    close(); semesterRenameModal(sem);
+  });
+  root.querySelectorAll('[data-sem-delete]').forEach(b => b.onclick = async () => {
+    const sem = state.semesters.find(x => x.id === b.dataset.semDelete);
+    close(); await deleteSemesterFlow(sem);
+  });
+  root.querySelector('#addSemesterBtn').onclick = async () => {
+    const name = root.querySelector('#newSemesterName').value.trim();
+    if (!name) return toast('請輸入學期名稱，例如 115-2');
+    if (state.semesters.some(x => x.name === name)) return toast(`已經有「${name}」這個學期了`);
+    syncSemesterMirrors();
+    const sem = { id: uid(), name, subjects: [], slots: [], importedMediaIds: [] };
+    state.semesters.push(sem);
+    state.currentSemesterId = sem.id;
+    loadSemesterMirrors();
+    await saveState(); close();
+    toast(`已新增並切換到「${name}」，先匯入這學期的課表吧`);
+    navigate('timetable');
+  };
+}
+
+function semesterRenameModal(sem) {
+  if (!sem) return;
+  const { root, close } = openModal(`<h2>學期改名</h2>
+    <div class="field"><label>學期名稱</label><input id="semNameInput" value="${esc(sem.name)}"></div>
+    <div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">儲存</button></div>`);
+  root.querySelector('[data-act=cancel]').onclick = close;
+  root.querySelector('[data-act=ok]').onclick = async () => {
+    const name = root.querySelector('#semNameInput').value.trim();
+    if (!name) return toast('名稱不能空白');
+    if (state.semesters.some(x => x.id !== sem.id && x.name === name)) return toast(`已經有「${name}」這個學期了`);
+    sem.name = name;
+    await saveState(); close(); toast('學期已改名'); render();
+  };
+}
+
+async function deleteSemesterFlow(sem) {
+  if (!sem) return;
+  const count = photosForSemester(photos, sem.id).length;
+  const lastOne = state.semesters.length === 1;
+  if (!await confirmModal('刪除學期',
+    `確定刪除「${esc(sem.name)}」整個學期？<br>
+     將一併刪除它的課表（${sem.slots.length} 個時段）、科目（${sem.subjects.length} 個）與
+     <strong>${count} 張照片副本</strong>（只刪 App 內副本，不動相簿原圖）。<br>
+     ${lastOne ? '這是最後一個學期，刪除後會重置為空的「本學期」。' : '其他學期不受影響。'}無法復原。`,
+    '繼續刪除')) return;
+  if (!await confirmModal('再次確認',
+    `真的要刪除「${esc(sem.name)}」和它的 ${count} 張照片副本嗎？`, `刪除「${sem.name}」`)) return;
+  syncSemesterMirrors();
+  const r = deleteSemesterData(state.semesters, photos, sem.id, state.currentSemesterId);
+  for (const id of r.removedPhotoIds) {
+    urlCache.delete(id); urlCache.delete(id + ':t');
+    await db.photoDelete(id);
+  }
+  photos = r.photos;
+  state.semesters = r.semesters;
+  state.currentSemesterId = r.currentSemesterId;
+  loadSemesterMirrors();
+  ui.batch = false; ui.selected.clear();
+  await saveState();
+  toast(`已刪除學期「${sem.name}」（${r.removedPhotoIds.length} 張照片副本）`);
+  navigate('home');
 }
 
 // ---------- 今日簽到 ----------
@@ -298,7 +498,7 @@ function todayHtml() {
   const wd = weekdayOf(new Date());
   const todays = state.slots.filter(s => s.weekday === wd).sort((a, b) => a.start.localeCompare(b.start));
   const weekAgo = Date.now() - 7 * 864e5;
-  const review = photos.filter(p => p.starred || (p.captureTime >= weekAgo && !p.note))
+  const review = semPhotos().filter(p => p.starred || (p.captureTime >= weekAgo && !p.note))
     .sort((a, b) => b.captureTime - a.captureTime).slice(0, 10);
   return `<div class="page-head"><h1>今日簽到</h1><p>每天開啟整理照片、複習重點，連勝才有意義。</p></div>
   <div class="panel streak-card">
@@ -352,7 +552,13 @@ function timetableHtml() {
     }).join('');
     return `<tr><th>第${p.period}節<span class="period-time">${p.start}</span></th>${cells}</tr>`;
   }).join('');
-  return `<div class="page-head"><h1>每週課表</h1><p>照片依這張課表的星期與時間自動分類。</p></div>
+  return `<div class="page-head"><h1>每週課表</h1><p>「${esc(currentSemester().name)}」的課表，照片依星期與時間自動分類。</p></div>
+  <h2 style="margin-top:0">週課表總覽（週一至週六）</h2>
+  <p class="muted small">點任一格直接編輯；空格點下去會新增。</p>
+  <div class="tablewrap"><table class="overview">
+    <tr><th>節次</th>${WEEKDAY_NAMES.slice(0, 6).map(n => `<th>${n}</th>`).join('')}</tr>
+    ${overviewRows}</table></div>
+  <h2>課表控制</h2>
   <div class="row">
     <button class="btn primary" id="importScheduleBtn">匯入課表（圖片／檔案）</button>
     <button class="btn" id="manualScheduleBtn">手動填課表</button>
@@ -376,12 +582,7 @@ function timetableHtml() {
       <button class="btn small" data-edit-slot="${s.id}">編輯</button>
       <button class="btn small ghost" data-del-slot="${s.id}">刪除</button></div>`).join('')
     : emptyState('calendar', '這天還沒有排課', '可以新增時段，或匯入整張課表自動排程。')}
-  <button class="btn" id="addSlotBtn">＋ 新增時段（${WEEKDAY_NAMES[wd - 1]}）</button>
-  <h2>週課表總覽（週一至週六）</h2>
-  <p class="muted small">點任一格直接編輯；空格點下去會新增。</p>
-  <div class="tablewrap"><table class="overview">
-    <tr><th>節次</th>${WEEKDAY_NAMES.slice(0, 6).map(n => `<th>${n}</th>`).join('')}</tr>
-    ${overviewRows}</table></div>`;
+  <button class="btn" id="addSlotBtn">＋ 新增時段（${WEEKDAY_NAMES[wd - 1]}）</button>`;
 }
 function bindTimetable() {
   $('#importScheduleBtn').onclick = scheduleImportMenu;
@@ -451,12 +652,20 @@ function settingsHtml() {
       <button class="btn" id="setImportSchedule">匯入課表</button>
       <button class="btn" id="setExportCsv">匯出課表 CSV</button>
       <button class="btn" id="setDemo">載入體驗範例（示範課表＋4 張模擬筆記）</button>
-    </div></div>
+      <button class="btn" id="setSemesterManage">學期管理（目前：${esc(currentSemester().name)}）</button>
+    </div>
+    <p class="muted small">每學期各自的課表、科目、照片與匯入紀錄；科目別名全域共用。切換學期在首頁上方。</p></div>
   <div class="panel"><h2 style="margin-top:0">照片整理</h2>
     <p class="muted small">匯入時會用內容雜湊自動跳過重複照片。已經匯入的重複副本可以在這裡一次清掉：
     保留有星號／備註／手動分類的那張（資訊會合併，不遺失），其餘只刪 App 內副本，不動相簿原圖。</p>
     <div class="row"><button class="btn" id="setDupCleanup">整理重複照片</button>
     <button class="btn" id="setOneClick">一鍵匯入上課照片</button></div>
+  </div>
+  <div class="panel"><h2 style="margin-top:0">一鍵匯入範圍</h2>
+    <p class="muted small">一鍵匯入只處理起始日期（含）之後拍的照片，避免一次把多年前（例如國小時期）的舊照片全部匯進來。
+    目前範圍：<strong id="rangeCurrentLabel">${rangeStartLabel()}</strong>。匯入確認視窗裡也可以臨時調整。
+    手動選照片並勾選「只匯入上課時間」時，會套用同一個範圍。</p>
+    <div id="rangeOptions">${rangeOptionsHtml('importRange', importRange())}</div>
   </div>
   <div class="panel"><h2 style="margin-top:0">科目別名／合併</h2>
     <p class="muted small">課表上的科目名和實際上課科目不同時（例如課輔課其實是某科），
@@ -499,9 +708,23 @@ function settingsHtml() {
     <p class="muted small">照片與課表只存在這台裝置。清除瀏覽器網站資料會一併刪掉，請定期匯出設定備份。</p>
     <button class="btn danger" id="clearAllBtn">清空全部本機資料</button>
   </div>
-  <div class="panel"><h2 style="margin-top:0">隱私</h2>
-    <p class="small">本 App 不上傳照片與課表、不使用追蹤碼。唯一連網時機：你主動用圖片匯入課表時，
-    第一次需下載 OCR 辨識引擎（之後離線可用，辨識在本機進行）；以及瀏覽器載入本頁本身。</p></div>`;
+  <div class="panel"><h2 style="margin-top:0">安全與隱私</h2>
+    <p class="small"><strong>Google Play 安全防護掃描：</strong>安裝 APK 時，Google Play 安全防護（Play Protect）
+    會掃描這個應用程式，並顯示「這個應用程式應該沒有問題」，你可以繼續安裝。</p>
+    <p class="small"><strong>資料只在本機：</strong>照片與課表只存在這台裝置，不上傳任何伺服器、不使用追蹤碼，
+    沒有帳號、沒有雲端同步。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
+    <p class="small"><strong>權限與用途（Android 版）：</strong></p>
+    <ul class="small muted" style="margin:.3rem 0 .6rem;padding-left:1.2rem;line-height:1.7">
+      <li>照片和影片（讀取）：只在你按「一鍵匯入上課照片」時，用來掃描相機相簿、比對拍攝時間與課表；比對在本機進行。</li>
+      <li>網路：只用於你主動用圖片匯入課表時，第一次下載 OCR 辨識引擎（之後離線可用，辨識在本機進行）；網頁版另外包含瀏覽器載入本頁本身。</li>
+      <li>不要求相機、麥克風、位置、聯絡人等其他權限。</li>
+    </ul>
+    <p class="small"><strong>程式碼公開：</strong>本 App 程式碼公開在 GitHub，任何人都可以檢視它如何處理你的照片：
+    <a href="https://github.com/junjunsstudio/class-photo-organizer" target="_blank" rel="noopener">github.com/junjunsstudio/class-photo-organizer</a></p>
+    <p class="small"><strong>版本與簽名校驗：</strong>目前版本 v${APP_VERSION}。APK 以開發者簽名金鑰簽署，
+    之後的新版本用同一把金鑰簽名才能覆蓋安裝（資料保留）；若簽名不同，Android 會拒絕覆蓋。
+    從 GitHub Releases 下載時，可比對發布頁公布的 SHA-256 雜湊值，確認檔案未被竄改。</p>
+  </div>`;
 }
 function aliasListHtml() {
   const entries = Object.entries(state.aliases || {});
@@ -518,7 +741,7 @@ async function setAlias(source, target) {
   if (!check.ok) { toast(check.error); return false; }
   const srcName = source.trim(), tgtName = target.trim();
   const srcSubject = state.subjects.find(s => s.name === srcName);
-  const photoCount = srcSubject ? photos.filter(p => p.subjectIds.includes(srcSubject.id)).length : 0;
+  const photoCount = srcSubject ? semPhotos().filter(p => p.subjectIds.includes(srcSubject.id)).length : 0;
   const ok = await confirmModal('科目合併',
     `把「${esc(srcName)}」歸入「${esc(resolveAliasName(tgtName, { ...state.aliases, [srcName]: tgtName }))}」？<br>
      之後匯入的課表與照片會自動進目標科目；${photoCount ? `目前「${esc(srcName)}」的 ${photoCount} 張照片（含手動移動過的）也會一併搬過去。` : '目前沒有已歸檔照片需要搬移。'}<br>
@@ -538,7 +761,7 @@ async function setAlias(source, target) {
       slot.sourceNames = dedup.map(p => p.src);
       if (slot.primarySubjectId === srcSubject.id) slot.primarySubjectId = targetSubject.id;
     }
-    for (const p of photos) {
+    for (const p of semPhotos()) {
       if (!p.subjectIds.includes(srcSubject.id)) continue;
       p.subjectIds = [...new Set(p.subjectIds.map(id => id === srcSubject.id ? targetSubject.id : id))];
       if (p.primarySubjectId === srcSubject.id) p.primarySubjectId = targetSubject.id;
@@ -550,6 +773,22 @@ async function setAlias(source, target) {
   return true;
 }
 function bindSettings() {
+  document.querySelectorAll('input[name=importRange]').forEach(r => r.onchange = async () => {
+    const customDate = document.querySelector('#rangeOptions .range-custom-date')?.value || '';
+    state.settings.importRange = normalizeImportRange({ mode: r.value, customDate });
+    if (r.value === 'custom' && !customDate) {
+      toast('請先選自訂起始日期');
+    } else {
+      await saveState(); toast(`匯入範圍：${rangeStartLabel()}`);
+    }
+    render();
+  });
+  const rangeDate = document.querySelector('#rangeOptions .range-custom-date');
+  if (rangeDate) rangeDate.onchange = async () => {
+    if (!rangeDate.value) return;
+    state.settings.importRange = normalizeImportRange({ mode: 'custom', customDate: rangeDate.value });
+    await saveState(); toast(`匯入範圍：${rangeStartLabel()}`); render();
+  };
   $('#setDupCleanup').onclick = duplicateCleanup;
   $('#setOneClick').onclick = oneClickImport;
   $('#aliasAddBtn').onclick = async () => {
@@ -563,6 +802,7 @@ function bindSettings() {
     delete state.aliases[source];
     await saveState(); toast('別名已移除'); render();
   });
+  $('#setSemesterManage').onclick = semesterManageModal;
   $('#setImportSchedule').onclick = scheduleImportMenu;
   $('#setDemo').onclick = loadDemo;
   $('#setExportCsv').onclick = () => download('timetable.csv', scheduleToCsv(state.slots, subjectsMap()), 'text/csv');
@@ -582,8 +822,10 @@ function bindSettings() {
     toast(perm === 'granted' ? '通知已開啟（App 開著時有效）' : '通知未開啟，可改用 .ics 行事曆提醒');
   };
   $('#icsBtn').onclick = exportReminderIcs;
-  $('#exportConfigBtn').onclick = () =>
+  $('#exportConfigBtn').onclick = () => {
+    syncSemesterMirrors();
     download('class-photo-organizer-config.json', JSON.stringify(buildConfigExport(state), null, 2), 'application/json');
+  };
   $('#importConfigBtn').onclick = () => $('#configInput').click();
   $('#clearOcrBtn').onclick = async () => {
     const n = await clearOcrCache();
@@ -593,7 +835,10 @@ function bindSettings() {
     if (!await confirmModal('清空全部資料', '科目、課表、照片副本、簽到紀錄都會刪除，<strong>無法復原</strong>。確定嗎？', '全部清空')) return;
     await db.clearAllData();
     photos = []; urlCache.clear();
-    state = { subjects: [], slots: [], checkins: [], aliases: {}, importedMediaIds: [], settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '', onlyClassTimeManual: false } };
+    state = { semesters: [{ id: 'semester-1', name: '本學期', subjects: [], slots: [], importedMediaIds: [] }],
+      currentSemesterId: 'semester-1', subjects: [], slots: [], importedMediaIds: [],
+      checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } } };
+    loadSemesterMirrors();
     await saveState(); toast('已清空'); navigate('home');
   };
 }
@@ -640,20 +885,38 @@ function subjectModal(existing = null) {
   });
   root.querySelector('[data-act=cancel]').onclick = close;
   const del = root.querySelector('[data-act=delete]');
-  if (del) del.onclick = async () => {
-    if (!await confirmModal('刪除科目', `刪除「${esc(existing.name)}」？該科照片會變成未分類（雙標籤照片保留另一科），課表時段會移除此科。`, '刪除')) return;
-    state.subjects = state.subjects.filter(s => s.id !== existing.id);
-    for (const [s, t] of Object.entries(state.aliases || {})) {
-      if (s === existing.name || t === existing.name) delete state.aliases[s];
-    }
-    state.slots = state.slots.map(s => ({ ...s, subjectIds: s.subjectIds.filter(id => id !== existing.id) }))
-      .filter(s => s.subjectIds.length);
-    for (const p of photos.filter(p => p.subjectIds.includes(existing.id))) {
-      p.subjectIds = p.subjectIds.filter(id => id !== existing.id);
-      if (p.primarySubjectId === existing.id) p.primarySubjectId = p.subjectIds[0] || null;
-      await db.photoPut(p);
-    }
-    await saveState(); close(); toast('科目已刪除'); navigate('home');
+  if (del) del.onclick = () => {
+    const subjectPhotos = semPhotos().filter(p => p.subjectIds.includes(existing.id));
+    const { root: r, close: c } = openModal(`<h2>刪除科目「${esc(existing.name)}」</h2>
+      <p>這個科目目前有 ${subjectPhotos.length} 張照片。要怎麼處理？課表時段會移除此科。</p>
+      <div class="field"><button class="btn" id="delKeepPhotos" style="width:100%">
+        只刪科目，照片移入未分類（雙標籤照片保留另一科）</button></div>
+      <div class="field"><button class="btn danger" id="delWithPhotos" style="width:100%">
+        連同 ${subjectPhotos.length} 張照片副本一併刪除（不動相簿原圖）</button></div>
+      <div class="actions"><button class="btn" data-act="cancel">取消</button></div>`);
+    r.querySelector('[data-act=cancel]').onclick = c;
+    const doDelete = async (withPhotos) => {
+      if (withPhotos && !await confirmModal('刪除科目與照片',
+        `確定刪除「${esc(existing.name)}」和它的 ${subjectPhotos.length} 張照片副本？無法復原（相簿原圖不受影響）。`,
+        `刪除 ${subjectPhotos.length} 張`)) return;
+      state.subjects = state.subjects.filter(s => s.id !== existing.id);
+      for (const [s, t] of Object.entries(state.aliases || {})) {
+        if (s === existing.name || t === existing.name) delete state.aliases[s];
+      }
+      state.slots = state.slots.map(s => ({ ...s, subjectIds: s.subjectIds.filter(id => id !== existing.id) }))
+        .filter(s => s.subjectIds.length);
+      for (const p of subjectPhotos) {
+        if (withPhotos) { await deletePhoto(p.id); continue; }
+        p.subjectIds = p.subjectIds.filter(id => id !== existing.id);
+        if (p.primarySubjectId === existing.id) p.primarySubjectId = p.subjectIds[0] || null;
+        await db.photoPut(p);
+      }
+      await saveState(); c(); close();
+      toast(withPhotos ? `科目與 ${subjectPhotos.length} 張照片副本已刪除` : '科目已刪除，照片已移入未分類');
+      navigate('home');
+    };
+    r.querySelector('#delKeepPhotos').onclick = () => doDelete(false);
+    r.querySelector('#delWithPhotos').onclick = () => doDelete(true);
   };
   root.querySelector('[data-act=save]').onclick = async () => {
     const name = root.querySelector('#subjName').value.trim();
@@ -1199,9 +1462,18 @@ async function handleScheduleFile(file) {
   try {
     if (file.name.toLowerCase().endsWith('.json')) {
       const cfg = parseConfigImport(text);
-      if (!await confirmModal('匯入設定檔', `檔案含 ${cfg.subjects.length} 個科目、${cfg.slots.length} 個時段。將取代目前科目與課表（照片保留）。確定嗎？`, '匯入')) return;
-      state.subjects = cfg.subjects; state.slots = cfg.slots; state.aliases = cfg.aliases || {};
-      if (cfg.importedMediaIds?.length) state.importedMediaIds = [...new Set([...(state.importedMediaIds || []), ...cfg.importedMediaIds])];
+      if (!await confirmModal('匯入設定檔', `檔案含 ${cfg.semesters.length} 個學期（目前學期 ${cfg.subjects.length} 個科目、${cfg.slots.length} 個時段）。將取代目前學期/科目與課表（照片保留，歸屬不到學期的照片會移入目前學期）。確定嗎？`, '匯入')) return;
+      state.semesters = cfg.semesters; state.currentSemesterId = cfg.currentSemesterId;
+      state.aliases = cfg.aliases || {};
+      loadSemesterMirrors();
+      const reassigned = assignLegacyPhotos(photos, state.currentSemesterId, state.semesters.map(x => x.id));
+      photos = reassigned.photos;
+      for (const changed of reassigned.changed) await db.photoPut(changed);
+      if (cfg.settings && Object.keys(cfg.settings).length) {
+        state.settings = { ...state.settings, ...cfg.settings,
+          importRange: normalizeImportRange(cfg.settings.importRange ?? state.settings.importRange) };
+      }
+      if (cfg.importedMediaIds?.length) state.importedMediaIds = [...new Set([...(state.importedMediaIds || []), ...cfg.importedMediaIds])]; // 目前學期
       if (cfg.checkins.length) state.checkins = cfg.checkins;
       await saveState(); toast('匯入完成'); render(); return;
     }
@@ -1239,7 +1511,7 @@ async function hashBuffer(buffer, fallbackMeta) {
 
 /** 舊照片補算 hash 並回存；onProgress(done,total) 可選。 */
 async function ensurePhotoHashes(onProgress = null) {
-  const missing = photos.filter(p => !p.hash && p.blob);
+  const missing = semPhotos().filter(p => !p.hash && p.blob);
   for (let i = 0; i < missing.length; i++) {
     const p = missing[i];
     try {
@@ -1262,10 +1534,10 @@ async function duplicateCleanup() {
     if (st) st.textContent = `計算內容雜湊中… ${done} / ${total}`;
   });
   close();
-  const groups = findDuplicateGroups(photos);
+  const groups = findDuplicateGroups(semPhotos());
   if (!groups.length) {
     const { root: r, close: c } = openModal(`<h2>整理重複照片</h2>
-      <p>沒有重複照片，${photos.length} 張都是不重複的。</p>
+      <p>「${esc(currentSemester().name)}」沒有重複照片，${semPhotos().length} 張都是不重複的。</p>
       <p class="muted small">之後匯入時也會自動跳過重複照片，不會再累積。</p>
       <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
     r.querySelector('[data-act=ok]').onclick = c;
@@ -1303,14 +1575,14 @@ async function duplicateCleanup() {
 // ---------- 一鍵匯入上課照片（APK 原生掃相簿） ----------
 const isAndroidApp = () => !!(window.AndroidBridge && typeof AndroidBridge.scanClassPhotos === 'function');
 
-function scanMediaStore() {
+function scanMediaStore(startMs = 0) {
   return new Promise(resolve => {
     let done = false;
     window.__classPhotoScanResult = json => {
       if (done) return; done = true;
       try { resolve(JSON.parse(json)); } catch { resolve({ status: 'error', message: '掃描結果無法讀取' }); }
     };
-    try { AndroidBridge.scanClassPhotos(); }
+    try { AndroidBridge.scanClassPhotos(startMs || 0); }
     catch { if (!done) { done = true; resolve({ status: 'error', message: '無法啟動相簿掃描' }); } }
   });
 }
@@ -1320,8 +1592,9 @@ async function oneClickImport() {
   if (!isAndroidApp()) {
     const { root, close } = openModal(`<h2>一鍵匯入上課照片</h2>
       <p>掃描相簿需要 <strong>Android APK 版</strong>的照片權限，網頁版做不到。</p>
-      <p class="muted small">替代方法：勾選首頁「手動選照片時，只匯入上課時間的照片」，
-      再用「匯入照片」一次全選相簿照片，非上課時間的會自動濾掉，重複的也會自動跳過。</p>
+      <p class="muted small">替代方法：勾選首頁「手動選照片時，只匯入上課時間且在匯入範圍內的照片」
+      （目前範圍：${rangeStartLabel()}，可在設定調整），
+      再用「匯入照片」一次全選相簿照片，非上課時間與範圍外的會自動濾掉，重複的也會自動跳過。</p>
       <div class="actions"><button class="btn" data-act="cancel">知道了</button>
       <button class="btn primary" data-act="ok">勾選並選照片</button></div>`);
     root.querySelector('[data-act=cancel]').onclick = close;
@@ -1331,9 +1604,11 @@ async function oneClickImport() {
     };
     return;
   }
+  // 原生查詢先以目前範圍起始日下推條件；JS 再擋一層，口徑以 totalCount 對照
+  let scannedStartMs = importRangeStartMs(importRange()) ?? 0;
   const { root: scanRoot, close: closeScan } = openModal(`<h2>掃描相機相簿中…</h2>
-    <p class="small">只在本機比對拍攝時間與課表，不上傳任何照片。</p>`);
-  const result = await scanMediaStore();
+    <p class="small">範圍：${rangeStartLabel()}。只在本機比對拍攝時間與課表，不上傳任何照片。</p>`);
+  let result = await scanMediaStore(scannedStartMs);
   closeScan();
   if (result.status === 'denied') {
     const { root, close } = openModal(`<h2>需要照片權限</h2>
@@ -1345,42 +1620,101 @@ async function oneClickImport() {
     return;
   }
   if (result.status !== 'ok') return toast(`掃描失敗：${result.message || '未知錯誤'}`);
-  const classItems = filterClassTimeItems(result.items || [], state.slots, state.settings.buffer, resolveSubjectId);
+
   const importedIds = new Set([...(state.importedMediaIds || []).map(String),
-    ...photos.filter(p => p.mediaId != null).map(p => String(p.mediaId))]);
-  const fresh = classItems.filter(it => !importedIds.has(String(it.id)));
-  const already = classItems.length - fresh.length;
-  const partialNote = result.partial
-    ? '<p class="muted small">你目前只授權了部分照片，可能只掃到其中一部分；想掃全部請到設定改為「允許全部」。</p>' : '';
-  if (!fresh.length) {
-    const { root, close } = openModal(`<h2>一鍵匯入上課照片</h2>
-      <p>相機相簿裡上課時間的照片共 ${classItems.length} 張，${already ? `其中 ${already} 張已匯入過，` : ''}沒有新的需要匯入。</p>
-      ${partialNote}
-      <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
-    root.querySelector('[data-act=ok]').onclick = close;
-    return;
-  }
-  const ok = await confirmModal('一鍵匯入上課照片',
-    `相機相簿（DCIM/Camera）共掃到 ${result.items.length} 張，其中上課時間（含緩衝 ${state.settings.buffer} 分鐘）<strong>${classItems.length} 張</strong>，
-     ${already} 張已匯入過，將匯入新的 <strong>${fresh.length} 張</strong>。<br>
-     <span class="muted small">原圖不壓縮（依目前保存設定），重複內容會再以雜湊跳過。只在本機處理，不上傳。</span>${partialNote}`,
-    `匯入 ${fresh.length} 張`);
-  if (!ok) return;
-  // 逐張透過虛擬 URL 串流原圖，避免整批塞爆記憶體
-  const files = [], mediaIds = [];
-  let fetchFailed = 0;
-  for (const it of fresh) {
-    try {
-      const res = await fetch(`/__media__/${encodeURIComponent(it.id)}`);
-      if (!res.ok) throw new Error(String(res.status));
-      const blob = await res.blob();
-      files.push(new File([blob], it.name || `photo-${it.id}.jpg`,
-        { type: it.mime || blob.type || 'image/jpeg', lastModified: it.dateTaken || Date.now() }));
-      mediaIds.push(String(it.id));
-    } catch { fetchFailed++; }
-  }
-  if (!files.length) return toast('照片讀取失敗，請確認權限後再試');
-  await importPhotoFiles(files, { onlyClassTime: true, mediaIds, fetchFailed });
+    ...semPhotos().filter(p => p.mediaId != null).map(p => String(p.mediaId))]);
+  let range = importRange();
+  let fresh = [];
+  const { root, close } = openModal(`<h2>一鍵匯入上課照片</h2>
+    <p class="muted small" style="margin-top:0">只匯入起始日期（含）之後、上課時間（含緩衝 ${state.settings.buffer} 分鐘）拍的照片。
+    調整範圍會即時重算（放寬範圍時會重新掃描）；選擇會存回設定。只在本機處理，不上傳。</p>
+    <div class="field"><label>匯入範圍（起始日期）</label>
+      <select id="ocRangeSelect" aria-label="匯入範圍">
+        ${Object.entries(RANGE_LABEL).map(([v, label]) =>
+          `<option value="${v}" ${range.mode === v ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></div>
+    <div class="field" id="ocCustomDateField" ${range.mode === 'custom' ? '' : 'hidden'}>
+      <label>自訂起始日期</label>
+      <input type="date" class="range-custom-date" value="${esc(range.customDate || '')}" aria-label="自訂起始日期">
+    </div>
+    <div id="ocStats"></div>
+    <div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">匯入</button></div>`);
+  const statsEl = root.querySelector('#ocStats');
+  const okBtn = root.querySelector('[data-act=ok]');
+
+  const recompute = () => {
+    const items = result.items || [];
+    const total = Number.isFinite(result.totalCount) ? result.totalCount : items.length;
+    const { kept: inRange } = filterByImportRange(items, range);
+    const outOfRange = Math.max(0, total - inRange.length);
+    const classItems = filterClassTimeItems(inRange, state.slots, state.settings.buffer, resolveSubjectId);
+    fresh = classItems.filter(it => !importedIds.has(String(it.id)));
+    const already = classItems.length - fresh.length;
+    const partialNote = result.partial
+      ? '<p class="muted small">你目前只授權了部分照片，可能只掃到其中一部分；想掃全部請到設定改為「允許全部」。</p>' : '';
+    statsEl.innerHTML = `
+      <div class="kv"><span>目前範圍</span><strong>${rangeStartLabel(range)}</strong></div>
+      <div class="kv"><span>相機相簿（DCIM/Camera）共</span><strong>${total} 張</strong></div>
+      <div class="kv"><span>範圍外略過（起始日期前）</span><strong>${outOfRange} 張</strong></div>
+      <div class="kv"><span>範圍內上課時間</span><strong>${classItems.length} 張</strong></div>
+      <div class="kv"><span>已匯入過</span><strong>${already} 張</strong></div>
+      <div class="kv"><span>將匯入新的</span><strong>${fresh.length} 張</strong></div>
+      ${fresh.length ? '<p class="muted small">原圖不壓縮（依目前保存設定），重複內容會再以雜湊跳過。</p>'
+        : '<p class="muted small">這個範圍內沒有新的上課照片。可以放寬範圍再看。</p>'}
+      ${partialNote}`;
+    okBtn.textContent = fresh.length ? `匯入 ${fresh.length} 張` : '沒有新的可匯入';
+    okBtn.disabled = !fresh.length;
+  };
+
+  const applyRange = async (next) => {
+    range = normalizeImportRange(next);
+    state.settings.importRange = range;
+    await saveState();
+    const needStartMs = importRangeStartMs(range) ?? 0;
+    if (needStartMs < scannedStartMs) {
+      // 放寬到比已掃描更早：重新掃描（原生下推新起始日）
+      okBtn.disabled = true; okBtn.textContent = '重新掃描中…';
+      statsEl.innerHTML = '<p class="small">重新掃描相機相簿中…</p>';
+      const res2 = await scanMediaStore(needStartMs);
+      if (res2.status === 'ok') { result = res2; scannedStartMs = needStartMs; }
+      else toast(`重新掃描失敗：${res2.message || '未知錯誤'}`);
+    }
+    recompute();
+  };
+
+  root.querySelector('#ocRangeSelect').onchange = e => {
+    const mode = e.target.value;
+    const customDate = root.querySelector('.range-custom-date')?.value || range.customDate || '';
+    root.querySelector('#ocCustomDateField').hidden = mode !== 'custom';
+    if (mode === 'custom' && !customDate) { toast('請選自訂起始日期'); return; }
+    applyRange({ mode, customDate });
+  };
+  const dateInput = root.querySelector('.range-custom-date');
+  dateInput.onchange = () => {
+    if (dateInput.value) applyRange({ mode: 'custom', customDate: dateInput.value });
+  };
+  root.querySelector('[data-act=cancel]').onclick = () => { close(); render(); };
+  okBtn.onclick = async () => {
+    if (!fresh.length) return;
+    close();
+    // 逐張透過虛擬 URL 串流原圖，避免整批塞爆記憶體
+    const files = [], mediaIds = [];
+    let fetchFailed = 0;
+    for (const it of fresh) {
+      try {
+        const res = await fetch(`/__media__/${encodeURIComponent(it.id)}`);
+        if (!res.ok) throw new Error(String(res.status));
+        const blob = await res.blob();
+        files.push(new File([blob], it.name || `photo-${it.id}.jpg`,
+          { type: it.mime || blob.type || 'image/jpeg', lastModified: it.dateTaken || Date.now() }));
+        mediaIds.push(String(it.id));
+      } catch { fetchFailed++; }
+    }
+    if (!files.length) return toast('照片讀取失敗，請確認權限後再試');
+    await importPhotoFiles(files, { onlyClassTime: true, mediaIds, fetchFailed });
+  };
+  recompute();
 }
 
 async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, fetchFailed = 0 } = {}) {
@@ -1391,10 +1725,10 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
     <div class="progress"><i id="impBar" style="width:0%"></i></div><p class="small" id="impStatus"></p>`);
   const status = root.querySelector('#impStatus'), bar = root.querySelector('#impBar');
   await ensurePhotoHashes((done, total) => { status.textContent = `比對既有照片中… ${done} / ${total}`; });
-  const knownHashes = new Set(photos.map(p => p.hash).filter(Boolean));
+  const knownHashes = new Set(semPhotos().map(p => p.hash).filter(Boolean));
   const importedIds = new Set((state.importedMediaIds || []).map(String));
   const counts = new Map();
-  let unclassified = 0, skippedDup = 0, skippedNonClass = 0, imported = 0;
+  let unclassified = 0, skippedDup = 0, skippedNonClass = 0, skippedOutOfRange = 0, imported = 0;
   for (let i = 0; i < list.length; i++) {
     const file = list[i];
     const mediaId = mediaIds ? mediaIds[i] : null;
@@ -1411,6 +1745,7 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
     if (!capture) capture = new Date(file.lastModified || Date.now());
     const r = classify(capture);
     if (onlyClass && r.matchType === 'none') { skippedNonClass++; continue; }
+    if (onlyClass && !isWithinImportRange(capture.getTime(), importRange())) { skippedOutOfRange++; continue; }
     const hash = await hashBuffer(buffer,
       { name: file.name, size: file.size, lastModified: file.lastModified || capture.getTime() });
     if (knownHashes.has(hash)) {
@@ -1430,6 +1765,7 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
       id: uid(), blob, thumbBlob, name: file.name, hash,
       size: file.size, lastModified: file.lastModified || capture.getTime(),
       importedAt: Date.now(), mediaId: mediaId != null ? String(mediaId) : null,
+      semesterId: state.currentSemesterId,
       captureTime: capture.getTime(), source,
       subjectIds: r.subjectIds, primarySubjectId: r.primarySubjectId,
       manualOverride: false, starred: false, note: '',
@@ -1449,6 +1785,7 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
     <div class="kv"><span>未分類</span><strong>${unclassified} 張</strong></div>
     <div class="kv"><span>跳過重複</span><strong>${skippedDup} 張</strong></div>
     ${skippedNonClass ? `<div class="kv"><span>濾掉非上課時間</span><strong>${skippedNonClass} 張</strong></div>` : ''}
+    ${skippedOutOfRange ? `<div class="kv"><span>略過範圍外（起始日期前；範圍：${rangeStartLabel()}）</span><strong>${skippedOutOfRange} 張</strong></div>` : ''}
     ${fetchFailed ? `<div class="kv"><span>讀取失敗</span><strong>${fetchFailed} 張</strong></div>` : ''}
     <p class="muted small">共匯入 ${imported} 張。同時段兩科的照片會同時出現在兩科，所以各科張數加總可能大於匯入張數。</p>
     <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
@@ -1622,7 +1959,7 @@ async function loadDemo() {
     const [h, m] = DEFAULT_PERIODS[period - 1].start.split(':').map(Number);
     d.setHours(h, m + 20, 0, 0);
     const r = classify(d);
-    const photo = { id: uid(), blob, thumbBlob: blob, name: `demo-${title}.jpg`,
+    const photo = { id: uid(), blob, thumbBlob: blob, name: `demo-${title}.jpg`, semesterId: state.currentSemesterId,
       captureTime: d.getTime(), source: 'demo', subjectIds: r.subjectIds,
       primarySubjectId: r.primarySubjectId, manualOverride: false, starred: title === '基本電學', note: '' };
     await db.photoPut(photo); photos.push(photo);
@@ -1667,7 +2004,17 @@ setInterval(() => {
 async function init() {
   const saved = await db.kvGet('state');
   if (saved) state = { ...state, ...saved, settings: { ...state.settings, ...(saved.settings || {}) } };
+  state.settings.importRange = normalizeImportRange(state.settings.importRange);
+  // 學期工作區遷移：舊版資料自動包成第一個學期「本學期」，不遺失
+  const migrated = migrateToSemesters(saved || state);
+  state.semesters = migrated.semesters;
+  state.currentSemesterId = migrated.currentSemesterId;
+  loadSemesterMirrors();
   photos = await db.photoGetAll();
+  const assigned = assignLegacyPhotos(photos, state.currentSemesterId, state.semesters.map(x => x.id));
+  photos = assigned.photos;
+  for (const changed of assigned.changed) await db.photoPut(changed);
+  if (saved && !saved.semesters) await saveState(); // 寫回遷移後的結構
   if (db.usingMemoryFallback) $('#memoryNotice').hidden = false;
   navigate('home');
   if (!state.settings.onboarded && !state.subjects.length) onboarding();

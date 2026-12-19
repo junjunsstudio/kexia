@@ -5,6 +5,10 @@ import {
   buildConfigExport, parseConfigImport, computeStreak, parseExifDateTimeOriginal,
   fallbackFingerprint, findDuplicateGroups, pickDuplicateKeeper, mergeDuplicateMetadata,
   isClassTime, filterClassTimeItems,
+  normalizeImportRange, semesterStartDate, importRangeStartMs,
+  isWithinImportRange, filterByImportRange,
+  migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
+  toggleSelected, selectAllInList, isAllSelected,
 } from '../js/core.js';
 
 // 2026-12-21 是週一（用本機時間建構，避免時區偏移）
@@ -287,4 +291,186 @@ test('filterClassTimeItems：只留上課時間、壞時間戳剔除', () => {
     { id: 'none' },
   ];
   assert.deepEqual(filterClassTimeItems(items, slots, 10).map(i => i.id), ['in', 'buffer']);
+});
+
+// ---------- 一鍵匯入日期範圍 ----------
+test('本學期推算：9–1 月起始 9/1、2–8 月起始 2/1', () => {
+  assert.equal(semesterStartDate(new Date(2026, 11, 19)).getTime(), new Date(2026, 8, 1).getTime()); // 12月→今年9/1
+  assert.equal(semesterStartDate(new Date(2027, 0, 15)).getTime(), new Date(2026, 8, 1).getTime());  // 1月→去年9/1
+  assert.equal(semesterStartDate(new Date(2027, 1, 1)).getTime(), new Date(2027, 1, 1).getTime());   // 2/1當天
+  assert.equal(semesterStartDate(new Date(2027, 7, 31)).getTime(), new Date(2027, 1, 1).getTime());  // 8月→2/1
+  assert.equal(semesterStartDate(new Date(2026, 8, 1)).getTime(), new Date(2026, 8, 1).getTime());   // 9/1當天
+});
+
+test('快捷換算：最近30/90天含今天、自訂、全部', () => {
+  const now = new Date(2026, 11, 19, 15, 30);
+  assert.equal(importRangeStartMs({ mode: '30d' }, now), new Date(2026, 10, 20).getTime());
+  assert.equal(importRangeStartMs({ mode: '90d' }, now), new Date(2026, 8, 21).getTime());
+  assert.equal(importRangeStartMs({ mode: 'custom', customDate: '2026-09-01' }, now),
+    new Date(2026, 8, 1).getTime());
+  assert.equal(importRangeStartMs({ mode: 'all' }, now), null);
+  // 跨年：2027-01-15 最近30天 → 2026-12-17
+  assert.equal(importRangeStartMs({ mode: '30d' }, new Date(2027, 0, 15)),
+    new Date(2026, 11, 17).getTime());
+});
+
+test('日期邊界：起始日當天 00:00 含、之前 1ms 排除', () => {
+  const now = new Date(2026, 11, 19);
+  const range = { mode: 'custom', customDate: '2026-09-01' };
+  const start = new Date(2026, 8, 1).getTime();
+  assert.equal(isWithinImportRange(start, range, now), true);
+  assert.equal(isWithinImportRange(start - 1, range, now), false);
+  assert.equal(isWithinImportRange(new Date(2016, 5, 1).getTime(), range, now), false); // 十年前
+  assert.equal(isWithinImportRange(0, range, now), false);
+  assert.equal(isWithinImportRange(0, { mode: 'all' }, now), true);
+  const items = [
+    { id: 'before', dateTaken: start - 1 },
+    { id: 'onDay', dateTaken: start },
+    { id: 'after', captureTime: start + 86400000 },
+  ];
+  const { kept, skipped } = filterByImportRange(items, range, now);
+  assert.deepEqual(kept.map(i => i.id), ['onDay', 'after']);
+  assert.deepEqual(skipped.map(i => i.id), ['before']);
+});
+
+test('範圍設定正規化：不合法退回本學期、合法保留', () => {
+  assert.deepEqual(normalizeImportRange(undefined), { mode: 'semester', customDate: '' });
+  assert.deepEqual(normalizeImportRange({ mode: 'bogus' }), { mode: 'semester', customDate: '' });
+  assert.deepEqual(normalizeImportRange({ mode: 'custom', customDate: '' }),
+    { mode: 'semester', customDate: '' });
+  assert.deepEqual(normalizeImportRange({ mode: 'all', customDate: '2026-01-01' }),
+    { mode: 'all', customDate: '2026-01-01' });
+  // 溢位日期（2/31）退回本學期起始
+  const now = new Date(2026, 11, 19);
+  assert.equal(importRangeStartMs({ mode: 'custom', customDate: '2026-02-31' }, now),
+    new Date(2026, 8, 1).getTime());
+});
+
+test('設定 JSON 匯出/匯入保留匯入範圍', () => {
+  const state = {
+    subjects: [], slots: [], checkins: [], aliases: {}, importedMediaIds: [],
+    settings: { buffer: 10, importRange: { mode: 'custom', customDate: '2026-09-01' } },
+  };
+  const back = parseConfigImport(JSON.stringify(buildConfigExport(state)));
+  assert.deepEqual(back.settings.importRange, { mode: 'custom', customDate: '2026-09-01' });
+  const bad = parseConfigImport(JSON.stringify({
+    subjects: [], slots: [], settings: { importRange: { mode: 'nope' } },
+  }));
+  assert.deepEqual(bad.settings.importRange, { mode: 'semester', customDate: '' });
+});
+
+// ---------- 學期工作區 ----------
+test('遷移：舊版資料包成「本學期」，科目/課表/匯入紀錄不遺失', () => {
+  const legacy = {
+    subjects: [{ id: 'math', name: '數學' }],
+    slots,
+    importedMediaIds: ['11', 22, '11'],
+  };
+  const { semesters, currentSemesterId } = migrateToSemesters(legacy);
+  assert.equal(semesters.length, 1);
+  assert.equal(semesters[0].name, '本學期');
+  assert.equal(currentSemesterId, semesters[0].id);
+  assert.deepEqual(semesters[0].subjects, legacy.subjects);
+  assert.equal(semesters[0].slots.length, 3);
+  assert.deepEqual(semesters[0].importedMediaIds, ['11', '22']);
+  // 空資料也給一個本學期
+  assert.equal(migrateToSemesters(null).semesters[0].name, '本學期');
+  assert.equal(migrateToSemesters({}).semesters.length, 1);
+});
+
+test('學期隔離：A 學期照片不出現 B、課表跟著學期走', () => {
+  const { semesters } = migrateToSemesters({
+    semesters: [
+      { id: 'a', name: '115-1', subjects: [{ id: 'math', name: '數學' }], slots, importedMediaIds: ['1'] },
+      { id: 'b', name: '115-2', subjects: [{ id: 'eng', name: '英語文' }], slots: [], importedMediaIds: [] },
+    ],
+    currentSemesterId: 'b',
+  });
+  assert.equal(semesters[0].slots.length, 3);
+  assert.equal(semesters[1].slots.length, 0);
+  assert.equal(semesters[1].subjects[0].name, '英語文');
+  const photos = [
+    { id: 'p1', semesterId: 'a', subjectIds: ['math'] },
+    { id: 'p2', semesterId: 'b', subjectIds: ['eng'] },
+    { id: 'p3', semesterId: 'a', subjectIds: [] },
+  ];
+  assert.deepEqual(photosForSemester(photos, 'a').map(p => p.id), ['p1', 'p3']);
+  assert.deepEqual(photosForSemester(photos, 'b').map(p => p.id), ['p2']);
+  // 同一張相簿照片（同 mediaId/同 hash）可分別進不同學期，匯入紀錄互不誤擋
+  assert.deepEqual(semesters[0].importedMediaIds, ['1']);
+  assert.deepEqual(semesters[1].importedMediaIds, []);
+});
+
+test('遷移照片：無 semesterId 歸入本學期，星號/備註/手動分類保留', () => {
+  const photos = [
+    { id: 'old', subjectIds: ['math'], starred: true, note: '重點', manualOverride: true },
+    { id: 'kept', semesterId: 'b', subjectIds: [] },
+    { id: 'orphan', semesterId: 'gone', subjectIds: [] },
+  ];
+  const { photos: out, changed } = assignLegacyPhotos(photos, 'a', ['a', 'b']);
+  assert.deepEqual(changed.map(p => p.id), ['old', 'orphan']);
+  assert.equal(out[0].semesterId, 'a');
+  assert.equal(out[0].starred, true);
+  assert.equal(out[0].note, '重點');
+  assert.equal(out[0].manualOverride, true);
+  assert.equal(out[1].semesterId, 'b'); // 已有學期的不動
+});
+
+test('刪學期只刪該學期；刪到最後一個重置為空本學期', () => {
+  const semesters = [
+    { id: 'a', name: '115-1', subjects: [], slots: [], importedMediaIds: [] },
+    { id: 'b', name: '115-2', subjects: [], slots: [], importedMediaIds: [] },
+  ];
+  const photos = [
+    { id: 'p1', semesterId: 'a' }, { id: 'p2', semesterId: 'b' }, { id: 'p3', semesterId: 'a' },
+  ];
+  const r = deleteSemesterData(semesters, photos, 'a', 'a');
+  assert.deepEqual(r.removedPhotoIds, ['p1', 'p3']);
+  assert.deepEqual(r.photos.map(p => p.id), ['p2']);
+  assert.deepEqual(r.semesters.map(x => x.id), ['b']);
+  assert.equal(r.currentSemesterId, 'b');
+  const r2 = deleteSemesterData(r.semesters, r.photos, 'b', 'b');
+  assert.equal(r2.semesters.length, 1);
+  assert.equal(r2.semesters[0].name, '本學期');
+  assert.deepEqual(r2.photos, []);
+});
+
+test('批次選取邏輯：切換、全選本頁、是否全選', () => {
+  const list = [{ id: '1' }, { id: '2' }, { id: '3' }];
+  let sel = toggleSelected(new Set(), '1');
+  assert.deepEqual([...sel], ['1']);
+  sel = toggleSelected(sel, '1');
+  assert.equal(sel.size, 0);
+  sel = selectAllInList(new Set(['x']), list);
+  assert.equal(isAllSelected(sel, list), true);
+  assert.equal(sel.has('x'), true); // 保留既有選取
+  assert.equal(isAllSelected(new Set(['1', '2']), list), false);
+  assert.equal(isAllSelected(new Set(), []), false);
+});
+
+test('設定 JSON v2 涵蓋學期；舊版 JSON 匯入相容', () => {
+  const state = {
+    semesters: [
+      { id: 'a', name: '115-1', subjects: [{ id: 'math', name: '數學' }], slots, importedMediaIds: ['9'] },
+      { id: 'b', name: '115-2', subjects: [], slots: [], importedMediaIds: [] },
+    ],
+    currentSemesterId: 'a', settings: {}, checkins: [], aliases: {},
+  };
+  const exported = buildConfigExport(state);
+  assert.equal(exported.version, 2);
+  assert.equal(exported.semesters.length, 2);
+  const back = parseConfigImport(JSON.stringify(exported));
+  assert.deepEqual(back.semesters.map(x => x.name), ['115-1', '115-2']);
+  assert.equal(back.currentSemesterId, 'a');
+  assert.equal(back.subjects[0].name, '數學');
+  // 舊版 v1：只有 subjects/slots → 包成一個本學期
+  const legacy = parseConfigImport(JSON.stringify({
+    app: 'class-photo-organizer', version: 1,
+    subjects: [{ id: 'eng', name: '英語文' }], slots, settings: {}, checkins: [], aliases: {},
+    importedMediaIds: ['5'],
+  }));
+  assert.equal(legacy.semesters.length, 1);
+  assert.equal(legacy.semesters[0].name, '本學期');
+  assert.equal(legacy.subjects[0].name, '英語文');
+  assert.deepEqual(legacy.importedMediaIds, ['5']);
 });
