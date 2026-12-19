@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>課照整理 隱私政策</title>
+<style>
+  body { background:#0f1117; color:#e5e7eb; font-family:system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;
+         max-width:760px; margin:0 auto; padding:32px 20px 64px; line-height:1.75; }
+  h1 { font-size:26px; } h2 { font-size:19px; margin-top:32px; }
+  a { color:#a5b4fc; } .muted { color:#9ca3af; font-size:14px; }
+</style>
+</head>
+<body>
+<h1>課照整理 隱私政策</h1>
+<p class="muted">最後更新：2026-12-19</p>
+
+<p>課照整理（Class Photo Organizer）依每週課表自動把課堂照片分類到科目資料夾。本 App 採本機優先設計：<strong>照片、課表與設定只存在你的裝置本機，不上傳任何伺服器</strong>，沒有帳號、沒有追蹤、沒有廣告。</p>
+
+<h2>資料儲存</h2>
+<ul>
+  <li>照片、課表、科目、備註與設定儲存在裝置本機（IndexedDB）。</li>
+  <li>刪除 App 或清除 App 資料會一併刪除這些本機資料；建議先用「完整備份」匯出。</li>
+  <li>完整備份檔（ZIP）含全部照片與課表，儲存在你選擇的位置，請妥善保管；可使用密碼加密備份，忘記密碼將無法還原。</li>
+</ul>
+
+<h2>權限用途</h2>
+<ul>
+  <li><strong>相簿讀取</strong>（Android 版）：只在你按下「一鍵匯入上課照片」時請求，用於掃描相機照片並比對課表時間；比對在本機進行，照片不會上傳。</li>
+  <li><strong>網路</strong>：只用於首次使用課表 OCR 時下載辨識引擎與模型；課表圖片辨識在本機進行，圖片內容不會上傳。下載後可離線使用，模型快取可在設定中清除。</li>
+  <li>不要求相機、麥克風、位置、聯絡人等權限。</li>
+</ul>
+
+<h2>第三方服務</h2>
+<p>本 App 不使用分析、廣告或追蹤服務。網頁版由 GitHub Pages 提供靜態檔案；OCR 引擎首次下載來自公開 CDN，下載過程不傳送你的照片或課表內容。</p>
+
+<h2>安裝掃描</h2>
+<p>安裝 Android APK 時，Google Play 安全防護（Play Protect）會掃描這個應用程式。掃描結果由 Google 的系統顯示，本 App 未經 Google 官方認證或背書。</p>
+
+<h2>聯絡方式</h2>
+<p>隱私相關問題請透過 <a href="https://github.com/junjunsstudio/class-photo-organizer/issues">GitHub Issues</a> 回報。請勿在公開 Issue 中貼出個人課表或照片。</p>
+
+<h2>政策變更</h2>
+<p>本政策如有變更，會更新本頁與「最後更新」日期。</p>
+</body>
+</html>

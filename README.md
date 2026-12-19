@@ -1,8 +1,19 @@
 # 課照整理 Class Photo Organizer
 
+[![Test](https://github.com/junjunsstudio/class-photo-organizer/actions/workflows/test.yml/badge.svg)](https://github.com/junjunsstudio/class-photo-organizer/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 依每週課表自動把課堂照片分類到科目資料夾。照片只存在裝置本機、不上傳任何伺服器。
 
 上課拍的黑板、PPT 照片常和日常照片混在一起，考前要大海撈針。課照整理先設定好每週課表，之後匯入照片時比對「拍攝星期＋時間」，自動歸入對應科目，複習時直接開科目資料夾就好。
+
+## 畫面
+
+| 首頁與一鍵匯入 | 課表總覽置頂 | 一鍵匯入確認 | 完整備份／還原 |
+| --- | --- | --- | --- |
+| ![首頁](docs/screenshots/home.png) | ![課表總覽](docs/screenshots/timetable.png) | ![一鍵匯入確認](docs/screenshots/oneclick.png) | ![備份與還原](docs/screenshots/backup.png) |
+
+（截圖為示範資料）
 
 ## 下載與使用
 
@@ -75,8 +86,14 @@ manifest.webmanifest  PWA 設定
 tests/                自動測試（node --test）
 ```
 
-Android 版為原生 WebView 外殼內嵌同一套網頁資產，另接相簿掃描、檔案選取與儲存橋接。
+Android 版為原生 WebView 外殼內嵌同一套網頁資產，另接相簿掃描、檔案選取與儲存橋接，原始碼在 [`android/`](android/)，自行打包方式見 [`android/README.md`](android/README.md)（需自備簽名金鑰，Repo 不含 keystore）。
+
+其他文件：[更新紀錄](CHANGELOG.md)・[隱私政策](privacy.html)・[貢獻指南](CONTRIBUTING.md)
 
 ## 版本
 
 目前版本 **v1.3**：完整備份／還原（ZIP＋可選 AES-256 加密、合併／覆蓋還原）、一鍵匯入日期範圍、批次刪除、學期資料夾、課表總覽置頂、安全與隱私說明。歷史版本見 [Releases](https://github.com/junjunsstudio/class-photo-organizer/releases)。
+
+## 授權
+
+[MIT License](LICENSE) © 2026 junjunsstudio

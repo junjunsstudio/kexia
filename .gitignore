@@ -8,3 +8,16 @@ node_modules/
 *.heic
 timetable*.csv
 *-config.json
+
+# 簽名金鑰與打包產物永遠不進版控
+*.keystore
+*.jks
+*.apk
+*.aab
+*.idsig
+android/build/
+android/app/src/main/assets/www/*
+!android/app/src/main/assets/www/.gitkeep
+# 例外：文件截圖與 Android 啟動圖示
+!docs/screenshots/*.png
+!android/app/src/main/res/**/ic_launcher.png
