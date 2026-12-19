@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   classifyPhoto, shouldReclassify, scheduleToCsv, parseScheduleCsv,
   buildConfigExport, parseConfigImport, computeStreak, parseExifDateTimeOriginal,
+  fallbackFingerprint, findDuplicateGroups, pickDuplicateKeeper, mergeDuplicateMetadata,
+  isClassTime, filterClassTimeItems,
 } from '../js/core.js';
 
 // 2026-12-21 是週一（用本機時間建構，避免時區偏移）
@@ -205,4 +207,84 @@ test('設定 JSON 含別名，匯入時過濾不合法別名', () => {
     aliases: { '專業課輔B': '電子學', '電子學': '專業課輔B', '數學': '數學', '壞': 123 },
   }));
   assert.deepEqual(imported.aliases, { '專業課輔B': '電子學' });
+});
+
+// ---------- 重複照片去重 ----------
+test('fallback 指紋：同名同大小同時戳相同、任一不同就不同', () => {
+  assert.equal(fallbackFingerprint('a.jpg', 100, 5), fallbackFingerprint('a.jpg', 100, 5));
+  assert.notEqual(fallbackFingerprint('a.jpg', 100, 5), fallbackFingerprint('a.jpg', 101, 5));
+  assert.notEqual(fallbackFingerprint('a.jpg', 100, 5), fallbackFingerprint('b.jpg', 100, 5));
+});
+
+test('重複分組：只組同 hash，沒 hash 不參與', () => {
+  const photos = [
+    { id: '1', hash: 'sha256:aa', importedAt: 1 },
+    { id: '2', hash: 'sha256:aa', importedAt: 2 },
+    { id: '3', hash: 'sha256:bb', importedAt: 3 },
+    { id: '4', importedAt: 4 },
+    { id: '5', importedAt: 5 },
+  ];
+  const groups = findDuplicateGroups(photos);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].count, 2);
+  assert.equal(groups[0].keep.id, '1');
+  assert.deepEqual(groups[0].remove.map(p => p.id), ['2']);
+});
+
+test('保留原則：星號 > 備註 > 手動分類 > 最早匯入', () => {
+  const base = { hash: 'h', subjectIds: [] };
+  // 星號贏備註與最早
+  let r = pickDuplicateKeeper([
+    { ...base, id: 'early', importedAt: 1 },
+    { ...base, id: 'note', importedAt: 2, note: '重點' },
+    { ...base, id: 'star', importedAt: 3, starred: true },
+  ]);
+  assert.equal(r.keep.id, 'star');
+  // 備註贏手動與最早
+  r = pickDuplicateKeeper([
+    { ...base, id: 'early', importedAt: 1 },
+    { ...base, id: 'manual', importedAt: 2, manualOverride: true },
+    { ...base, id: 'note', importedAt: 3, note: '重點' },
+  ]);
+  assert.equal(r.keep.id, 'note');
+  // 都沒有 → 最早匯入；舊照片無 importedAt 用 captureTime
+  r = pickDuplicateKeeper([
+    { ...base, id: 'late', captureTime: 200 },
+    { ...base, id: 'early', captureTime: 100 },
+  ]);
+  assert.equal(r.keep.id, 'early');
+});
+
+test('合併副本資訊：星號/備註/手動分類不遺失', () => {
+  const keep = { id: 'k', starred: false, note: '', manualOverride: false, subjectIds: ['math'], primarySubjectId: 'math' };
+  const removes = [
+    { id: 'r1', starred: true, note: '公式會考', manualOverride: false, subjectIds: ['math'], primarySubjectId: 'math' },
+    { id: 'r2', starred: false, note: '', manualOverride: true, subjectIds: ['eng'], primarySubjectId: 'eng', mediaId: '42' },
+  ];
+  const merged = mergeDuplicateMetadata(keep, removes);
+  assert.equal(merged.starred, true);
+  assert.equal(merged.note, '公式會考');
+  assert.equal(merged.manualOverride, true);
+  assert.deepEqual(merged.subjectIds, ['eng']);
+  assert.equal(merged.primarySubjectId, 'eng');
+  assert.equal(merged.mediaId, '42');
+});
+
+// ---------- 上課時間篩選 ----------
+test('isClassTime：課內與緩衝內算上課時間，課外不算', () => {
+  assert.equal(isClassTime(mon(8, 30), slots, 10), true);   // 課內
+  assert.equal(isClassTime(mon(8, 55), slots, 10), true);   // 下課後緩衝內
+  assert.equal(isClassTime(mon(12, 30), slots, 10), false); // 午休
+  assert.equal(isClassTime(mon(8, 55), slots, 0), false);   // 無緩衝
+});
+
+test('filterClassTimeItems：只留上課時間、壞時間戳剔除', () => {
+  const items = [
+    { id: 'in', dateTaken: mon(8, 30).getTime() },
+    { id: 'buffer', dateTaken: mon(10, 5).getTime() },
+    { id: 'out', dateTaken: mon(20, 0).getTime() },
+    { id: 'bad', dateTaken: 0 },
+    { id: 'none' },
+  ];
+  assert.deepEqual(filterClassTimeItems(items, slots, 10).map(i => i.id), ['in', 'buffer']);
 });

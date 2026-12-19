@@ -423,3 +423,17 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
   .alias-add .btn{grid-column:1/-1}
 }
 .link-btn{background:none;border:0;color:var(--accent-text);font:inherit;font-weight:650;cursor:pointer;padding:.2rem 0;text-decoration:underline;text-underline-offset:3px}
+
+/* ---------- 一鍵匯入 / 重複整理 ---------- */
+.quick-panel{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+  padding:.9rem;margin-bottom:.85rem;
+}
+.quick-panel p{margin:.55rem 0}
+.check-row{display:flex;gap:.55rem;align-items:flex-start;margin:.6rem 0;cursor:pointer;font-size:.92rem}
+.check-row input{margin-top:.2rem;accent-color:var(--accent);flex:none;width:18px;height:18px}
+.dup-list{max-height:46vh;overflow:auto;margin:.6rem 0}
+.dup-row{display:flex;gap:.7rem;align-items:center;padding:.55rem 0;border-bottom:1px solid var(--border)}
+.dup-row:last-child{border-bottom:0}
+.dup-row img{width:64px;height:48px;object-fit:cover;border-radius:8px;flex:none;background:var(--surface-2)}
+.dup-row>div{min-width:0;overflow-wrap:anywhere}

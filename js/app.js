@@ -3,6 +3,7 @@ import {
   scheduleToCsv, parseScheduleCsv, buildConfigExport, parseConfigImport,
   resolveAliasName, validateAlias,
   computeStreak, localDateKey, parseExifDateTimeOriginal, weekdayOf, timeToMinutes,
+  fallbackFingerprint, findDuplicateGroups, mergeDuplicateMetadata, filterClassTimeItems,
 } from './core.js';
 import * as db from './db.js';
 import {
@@ -14,8 +15,8 @@ const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
 
 let state = {
-  subjects: [], slots: [], checkins: [], aliases: {},
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '' },
+  subjects: [], slots: [], checkins: [], aliases: {}, importedMediaIds: [],
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '', onlyClassTimeManual: false },
 };
 let photos = []; // {id, blob, thumbBlob, captureTime(ms), source, subjectIds, primarySubjectId, manualOverride, starred, note, name}
 const urlCache = new Map();
@@ -149,6 +150,13 @@ function homeHtml() {
     <div class="stat"><b>${archived}</b><span>已歸檔照片</span></div>
     <div class="stat"><b>${unclassified}</b><span>未分類照片</span></div>
   </div>
+  <div class="quick-panel">
+    <button class="btn primary block" id="oneClickImportBtn">一鍵匯入上課照片</button>
+    <p class="muted small">掃描相機相簿，只挑上課時間（含緩衝 ${state.settings.buffer} 分鐘）拍的照片匯入；已匯入過的自動跳過。只在本機比對，不上傳。</p>
+    <label class="check-row"><input type="checkbox" id="onlyClassTimeCheck" ${state.settings.onlyClassTimeManual ? 'checked' : ''}>
+      <span>手動選照片時，只匯入上課時間的照片（非上課時間自動濾掉）</span></label>
+    <button class="btn small" id="dupCleanupBtn">整理重複照片</button>
+  </div>
   <div class="toolbar">
     <input class="searchbar" id="search" type="search" placeholder="搜尋科目或教室…" value="${esc(ui.search)}" aria-label="搜尋科目">
     <div class="actions">
@@ -174,6 +182,12 @@ function bindHome() {
   const search = $('#search');
   search.oninput = () => { ui.search = search.value; const pos = search.selectionStart; render();
     const s2 = $('#search'); s2.focus(); s2.setSelectionRange(pos, pos); };
+  $('#oneClickImportBtn').onclick = oneClickImport;
+  $('#dupCleanupBtn').onclick = duplicateCleanup;
+  $('#onlyClassTimeCheck').onchange = async e => {
+    state.settings.onlyClassTimeManual = e.target.checked; await saveState();
+    toast(e.target.checked ? '手動匯入將只保留上課時間的照片' : '手動匯入不再過濾時間');
+  };
   $('#addSubjectBtn').onclick = () => subjectModal();
   $('#reclassifyBtn').onclick = reclassifyUnclassified;
   const ei = $('#emptyImportSchedule'); if (ei) ei.onclick = scheduleImportMenu;
@@ -438,6 +452,12 @@ function settingsHtml() {
       <button class="btn" id="setExportCsv">匯出課表 CSV</button>
       <button class="btn" id="setDemo">載入體驗範例（示範課表＋4 張模擬筆記）</button>
     </div></div>
+  <div class="panel"><h2 style="margin-top:0">照片整理</h2>
+    <p class="muted small">匯入時會用內容雜湊自動跳過重複照片。已經匯入的重複副本可以在這裡一次清掉：
+    保留有星號／備註／手動分類的那張（資訊會合併，不遺失），其餘只刪 App 內副本，不動相簿原圖。</p>
+    <div class="row"><button class="btn" id="setDupCleanup">整理重複照片</button>
+    <button class="btn" id="setOneClick">一鍵匯入上課照片</button></div>
+  </div>
   <div class="panel"><h2 style="margin-top:0">科目別名／合併</h2>
     <p class="muted small">課表上的科目名和實際上課科目不同時（例如課輔課其實是某科），
     把它設定歸入目標科目：之後匯入課表與照片都會自動進目標科目資料夾，不再建立獨立資料夾。
@@ -530,6 +550,8 @@ async function setAlias(source, target) {
   return true;
 }
 function bindSettings() {
+  $('#setDupCleanup').onclick = duplicateCleanup;
+  $('#setOneClick').onclick = oneClickImport;
   $('#aliasAddBtn').onclick = async () => {
     const source = $('#aliasSource').value, target = $('#aliasTarget').value;
     if (await setAlias(source, target)) render();
@@ -571,7 +593,7 @@ function bindSettings() {
     if (!await confirmModal('清空全部資料', '科目、課表、照片副本、簽到紀錄都會刪除，<strong>無法復原</strong>。確定嗎？', '全部清空')) return;
     await db.clearAllData();
     photos = []; urlCache.clear();
-    state = { subjects: [], slots: [], checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '' } };
+    state = { subjects: [], slots: [], checkins: [], aliases: {}, importedMediaIds: [], settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '', onlyClassTimeManual: false } };
     await saveState(); toast('已清空'); navigate('home');
   };
 }
@@ -1179,6 +1201,7 @@ async function handleScheduleFile(file) {
       const cfg = parseConfigImport(text);
       if (!await confirmModal('匯入設定檔', `檔案含 ${cfg.subjects.length} 個科目、${cfg.slots.length} 個時段。將取代目前科目與課表（照片保留）。確定嗎？`, '匯入')) return;
       state.subjects = cfg.subjects; state.slots = cfg.slots; state.aliases = cfg.aliases || {};
+      if (cfg.importedMediaIds?.length) state.importedMediaIds = [...new Set([...(state.importedMediaIds || []), ...cfg.importedMediaIds])];
       if (cfg.checkins.length) state.checkins = cfg.checkins;
       await saveState(); toast('匯入完成'); render(); return;
     }
@@ -1203,23 +1226,199 @@ async function resizeBlob(blob, maxEdge, quality) {
   canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
   return new Promise(res => canvas.toBlob(b => res(b || blob), 'image/jpeg', quality));
 }
-async function importPhotoFiles(files) {
+// ---------- 內容雜湊 / 去重 ----------
+async function hashBuffer(buffer, fallbackMeta) {
+  try {
+    if (crypto?.subtle?.digest) {
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      return 'sha256:' + [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch { /* 落到 fallback 指紋 */ }
+  return fallbackFingerprint(fallbackMeta.name, fallbackMeta.size, fallbackMeta.lastModified);
+}
+
+/** 舊照片補算 hash 並回存；onProgress(done,total) 可選。 */
+async function ensurePhotoHashes(onProgress = null) {
+  const missing = photos.filter(p => !p.hash && p.blob);
+  for (let i = 0; i < missing.length; i++) {
+    const p = missing[i];
+    try {
+      p.hash = await hashBuffer(await p.blob.arrayBuffer(),
+        { name: p.name, size: p.blob.size, lastModified: p.lastModified || p.captureTime });
+      await db.photoPut(p);
+    } catch { /* 算不出來就跳過，不擋流程 */ }
+    if (onProgress) onProgress(i + 1, missing.length);
+  }
+  return missing.length;
+}
+
+/** 整理既有重複照片：掃描 → 分組 → 確認 → 刪副本（資訊合併進保留的那張）。 */
+async function duplicateCleanup() {
+  const { root, close } = openModal(`<h2>掃描重複照片中…</h2>
+    <div class="progress"><i id="dupBar" style="width:0%"></i></div><p class="small" id="dupStatus">計算內容雜湊中…</p>`);
+  await ensurePhotoHashes((done, total) => {
+    const bar = root.querySelector('#dupBar'), st = root.querySelector('#dupStatus');
+    if (bar) bar.style.width = `${Math.round((done / total) * 100)}%`;
+    if (st) st.textContent = `計算內容雜湊中… ${done} / ${total}`;
+  });
+  close();
+  const groups = findDuplicateGroups(photos);
+  if (!groups.length) {
+    const { root: r, close: c } = openModal(`<h2>整理重複照片</h2>
+      <p>沒有重複照片，${photos.length} 張都是不重複的。</p>
+      <p class="muted small">之後匯入時也會自動跳過重複照片，不會再累積。</p>
+      <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
+    r.querySelector('[data-act=ok]').onclick = c;
+    return;
+  }
+  const removable = groups.reduce((n, g) => n + g.remove.length, 0);
+  const rows = groups.slice(0, 30).map(g => {
+    const names = g.keep.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類';
+    const badges = [g.keep.starred ? '★重點' : '', g.keep.note ? '有備註' : '', g.keep.manualOverride ? '手動分類' : '']
+      .filter(Boolean).join(' · ');
+    return `<div class="dup-row"><img src="${photoUrl(g.keep, true)}" alt="">
+      <div><strong>${esc(names)}</strong> <span class="muted small">${fmtDateTime(g.keep.captureTime)}</span>
+      <div class="muted small">共 ${g.count} 張相同，保留 1 張${badges ? `（${badges}）` : ''}，刪 ${g.remove.length} 張副本</div></div></div>`;
+  }).join('');
+  const { root: r, close: c } = openModal(`<h2>整理重複照片</h2>
+    <p>找到 <strong>${groups.length} 組</strong>重複，可刪除 <strong>${removable} 張</strong>副本。</p>
+    <p class="muted small">保留原則：有星號／備註／手動分類的優先，其次最早匯入；副本上的星號、備註與手動分類會合併到保留的那張，不會遺失。
+    刪除只刪 App 內的副本，<strong>不動你相簿裡的原圖</strong>。</p>
+    <div class="dup-list">${rows}${groups.length > 30 ? `<p class="muted small">…還有 ${groups.length - 30} 組</p>` : ''}</div>
+    <div class="actions"><button class="btn" data-act="cancel">先不要</button>
+    <button class="btn primary" data-act="ok">刪除 ${removable} 張副本</button></div>`);
+  r.querySelector('[data-act=cancel]').onclick = c;
+  r.querySelector('[data-act=ok]').onclick = async () => {
+    c();
+    for (const g of groups) {
+      Object.assign(g.keep, mergeDuplicateMetadata(g.keep, g.remove));
+      await db.photoPut(g.keep);
+      for (const dup of g.remove) await deletePhoto(dup.id);
+    }
+    toast(`已刪除 ${removable} 張重複副本，保留 ${groups.length} 張`);
+    render();
+  };
+}
+
+// ---------- 一鍵匯入上課照片（APK 原生掃相簿） ----------
+const isAndroidApp = () => !!(window.AndroidBridge && typeof AndroidBridge.scanClassPhotos === 'function');
+
+function scanMediaStore() {
+  return new Promise(resolve => {
+    let done = false;
+    window.__classPhotoScanResult = json => {
+      if (done) return; done = true;
+      try { resolve(JSON.parse(json)); } catch { resolve({ status: 'error', message: '掃描結果無法讀取' }); }
+    };
+    try { AndroidBridge.scanClassPhotos(); }
+    catch { if (!done) { done = true; resolve({ status: 'error', message: '無法啟動相簿掃描' }); } }
+  });
+}
+
+async function oneClickImport() {
+  if (!state.slots.length) return toast('先匯入課表，才能判斷哪些是上課時間的照片');
+  if (!isAndroidApp()) {
+    const { root, close } = openModal(`<h2>一鍵匯入上課照片</h2>
+      <p>掃描相簿需要 <strong>Android APK 版</strong>的照片權限，網頁版做不到。</p>
+      <p class="muted small">替代方法：勾選首頁「手動選照片時，只匯入上課時間的照片」，
+      再用「匯入照片」一次全選相簿照片，非上課時間的會自動濾掉，重複的也會自動跳過。</p>
+      <div class="actions"><button class="btn" data-act="cancel">知道了</button>
+      <button class="btn primary" data-act="ok">勾選並選照片</button></div>`);
+    root.querySelector('[data-act=cancel]').onclick = close;
+    root.querySelector('[data-act=ok]').onclick = async () => {
+      state.settings.onlyClassTimeManual = true; await saveState(); close(); render();
+      $('#photoInput').click();
+    };
+    return;
+  }
+  const { root: scanRoot, close: closeScan } = openModal(`<h2>掃描相機相簿中…</h2>
+    <p class="small">只在本機比對拍攝時間與課表，不上傳任何照片。</p>`);
+  const result = await scanMediaStore();
+  closeScan();
+  if (result.status === 'denied') {
+    const { root, close } = openModal(`<h2>需要照片權限</h2>
+      <p>一鍵匯入需要讀取相機相簿的權限，才能找出上課時間拍的照片。掃描只在本機進行，不上傳。</p>
+      <p class="muted small">請到手機「設定 → 應用程式 → 課照整理 → 權限 → 照片和影片」開啟允許，再回來按一次。
+      也可以改用手動「匯入照片」選取。</p>
+      <div class="actions"><button class="btn primary" data-act="ok">知道了</button></div>`);
+    root.querySelector('[data-act=ok]').onclick = close;
+    return;
+  }
+  if (result.status !== 'ok') return toast(`掃描失敗：${result.message || '未知錯誤'}`);
+  const classItems = filterClassTimeItems(result.items || [], state.slots, state.settings.buffer, resolveSubjectId);
+  const importedIds = new Set([...(state.importedMediaIds || []).map(String),
+    ...photos.filter(p => p.mediaId != null).map(p => String(p.mediaId))]);
+  const fresh = classItems.filter(it => !importedIds.has(String(it.id)));
+  const already = classItems.length - fresh.length;
+  const partialNote = result.partial
+    ? '<p class="muted small">你目前只授權了部分照片，可能只掃到其中一部分；想掃全部請到設定改為「允許全部」。</p>' : '';
+  if (!fresh.length) {
+    const { root, close } = openModal(`<h2>一鍵匯入上課照片</h2>
+      <p>相機相簿裡上課時間的照片共 ${classItems.length} 張，${already ? `其中 ${already} 張已匯入過，` : ''}沒有新的需要匯入。</p>
+      ${partialNote}
+      <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
+    root.querySelector('[data-act=ok]').onclick = close;
+    return;
+  }
+  const ok = await confirmModal('一鍵匯入上課照片',
+    `相機相簿（DCIM/Camera）共掃到 ${result.items.length} 張，其中上課時間（含緩衝 ${state.settings.buffer} 分鐘）<strong>${classItems.length} 張</strong>，
+     ${already} 張已匯入過，將匯入新的 <strong>${fresh.length} 張</strong>。<br>
+     <span class="muted small">原圖不壓縮（依目前保存設定），重複內容會再以雜湊跳過。只在本機處理，不上傳。</span>${partialNote}`,
+    `匯入 ${fresh.length} 張`);
+  if (!ok) return;
+  // 逐張透過虛擬 URL 串流原圖，避免整批塞爆記憶體
+  const files = [], mediaIds = [];
+  let fetchFailed = 0;
+  for (const it of fresh) {
+    try {
+      const res = await fetch(`/__media__/${encodeURIComponent(it.id)}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const blob = await res.blob();
+      files.push(new File([blob], it.name || `photo-${it.id}.jpg`,
+        { type: it.mime || blob.type || 'image/jpeg', lastModified: it.dateTaken || Date.now() }));
+      mediaIds.push(String(it.id));
+    } catch { fetchFailed++; }
+  }
+  if (!files.length) return toast('照片讀取失敗，請確認權限後再試');
+  await importPhotoFiles(files, { onlyClassTime: true, mediaIds, fetchFailed });
+}
+
+async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, fetchFailed = 0 } = {}) {
   const list = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if (!list.length) return toast('沒有可匯入的圖片');
+  const onlyClass = onlyClassTime ?? !!state.settings.onlyClassTimeManual;
   const { root, close } = openModal(`<h2>匯入照片中…</h2>
     <div class="progress"><i id="impBar" style="width:0%"></i></div><p class="small" id="impStatus"></p>`);
-  const counts = new Map(); let unclassified = 0;
+  const status = root.querySelector('#impStatus'), bar = root.querySelector('#impBar');
+  await ensurePhotoHashes((done, total) => { status.textContent = `比對既有照片中… ${done} / ${total}`; });
+  const knownHashes = new Set(photos.map(p => p.hash).filter(Boolean));
+  const importedIds = new Set((state.importedMediaIds || []).map(String));
+  const counts = new Map();
+  let unclassified = 0, skippedDup = 0, skippedNonClass = 0, imported = 0;
   for (let i = 0; i < list.length; i++) {
     const file = list[i];
-    root.querySelector('#impBar').style.width = `${Math.round(((i + 1) / list.length) * 100)}%`;
-    root.querySelector('#impStatus').textContent = `${i + 1} / ${list.length}：${file.name}`;
+    const mediaId = mediaIds ? mediaIds[i] : null;
+    bar.style.width = `${Math.round(((i + 1) / list.length) * 100)}%`;
+    status.textContent = `${i + 1} / ${list.length}：${file.name}`;
+    if (mediaId != null && importedIds.has(String(mediaId))) { skippedDup++; continue; }
+    let buffer;
+    try { buffer = await file.arrayBuffer(); } catch { continue; }
     let capture = null, source = 'file';
     if (/jpe?g$/i.test(file.type) || /\.jpe?g$/i.test(file.name)) {
-      capture = parseExifDateTimeOriginal(await file.arrayBuffer());
+      capture = parseExifDateTimeOriginal(buffer);
       if (capture) source = 'exif';
     }
     if (!capture) capture = new Date(file.lastModified || Date.now());
     const r = classify(capture);
+    if (onlyClass && r.matchType === 'none') { skippedNonClass++; continue; }
+    const hash = await hashBuffer(buffer,
+      { name: file.name, size: file.size, lastModified: file.lastModified || capture.getTime() });
+    if (knownHashes.has(hash)) {
+      skippedDup++;
+      if (mediaId != null) importedIds.add(String(mediaId)); // 內容已在 App 內，之後不用再掃
+      continue;
+    }
+    knownHashes.add(hash);
     let blob = file;
     try {
       if (state.settings.quality === 'high') blob = await resizeBlob(file, 2560, 0.9);
@@ -1228,23 +1427,30 @@ async function importPhotoFiles(files) {
     let thumbBlob = null;
     try { thumbBlob = await resizeBlob(file, 360, 0.8); } catch { thumbBlob = null; }
     const photo = {
-      id: uid(), blob, thumbBlob, name: file.name,
+      id: uid(), blob, thumbBlob, name: file.name, hash,
+      size: file.size, lastModified: file.lastModified || capture.getTime(),
+      importedAt: Date.now(), mediaId: mediaId != null ? String(mediaId) : null,
       captureTime: capture.getTime(), source,
       subjectIds: r.subjectIds, primarySubjectId: r.primarySubjectId,
       manualOverride: false, starred: false, note: '',
     };
-    try { await db.photoPut(photo); photos.push(photo); }
+    try { await db.photoPut(photo); photos.push(photo); imported++; }
     catch { toast('儲存空間不足，這張照片存不進去'); continue; }
+    if (mediaId != null) importedIds.add(String(mediaId));
     if (r.subjectIds.length) for (const id of r.subjectIds) counts.set(id, (counts.get(id) || 0) + 1);
     else unclassified++;
   }
+  if (mediaIds) { state.importedMediaIds = [...importedIds]; await saveState(); }
   close();
   const rows = [...counts.entries()].map(([id, n]) =>
     `<div class="kv"><span>${esc(subjectById(id)?.name || '')}</span><strong>${n} 張</strong></div>`).join('');
   const { root: r2, close: c2 } = openModal(`<h2>匯入完成</h2>
     ${rows || '<p class="muted">沒有照片命中課表時段。</p>'}
     <div class="kv"><span>未分類</span><strong>${unclassified} 張</strong></div>
-    <p class="muted small">同時段兩科的照片會同時出現在兩科，所以各科張數加總可能大於匯入張數。</p>
+    <div class="kv"><span>跳過重複</span><strong>${skippedDup} 張</strong></div>
+    ${skippedNonClass ? `<div class="kv"><span>濾掉非上課時間</span><strong>${skippedNonClass} 張</strong></div>` : ''}
+    ${fetchFailed ? `<div class="kv"><span>讀取失敗</span><strong>${fetchFailed} 張</strong></div>` : ''}
+    <p class="muted small">共匯入 ${imported} 張。同時段兩科的照片會同時出現在兩科，所以各科張數加總可能大於匯入張數。</p>
     <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
   r2.querySelector('[data-act=ok]').onclick = c2;
   render();

@@ -194,6 +194,7 @@ export function buildConfigExport(state) {
     app: 'class-photo-organizer', version: 1, exportedAt: new Date().toISOString(),
     subjects: state.subjects || [], slots: state.slots || [],
     settings: state.settings || {}, checkins: state.checkins || [], aliases: state.aliases || {},
+    importedMediaIds: state.importedMediaIds || [],
   };
 }
 export function parseConfigImport(text) {
@@ -214,6 +215,8 @@ export function parseConfigImport(text) {
     settings: (data.settings && typeof data.settings === 'object') ? data.settings : {},
     checkins: Array.isArray(data.checkins) ? data.checkins.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
     aliases,
+    importedMediaIds: Array.isArray(data.importedMediaIds)
+      ? data.importedMediaIds.filter(x => typeof x === 'string' || typeof x === 'number').map(String) : [],
   };
 }
 
@@ -319,4 +322,67 @@ function readExifTiff(view, tiffStart) {
   const [, y, mo, d, h, mi, s] = m.map(Number);
   const date = new Date(y, mo - 1, d, h, mi, s);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+// ---------- 重複照片去重 ----------
+// hash：'sha256:<hex>'（內容雜湊）；crypto.subtle 不可用時 fallback 指紋。
+export function fallbackFingerprint(name, size, lastModified) {
+  return `fp:${String(name || '')}|${Number(size) || 0}|${Number(lastModified) || 0}`;
+}
+
+/** 保留優先分數：星號 > 備註 > 手動改分類；同分比最早匯入。 */
+export function photoKeepScore(p) {
+  return (p?.starred ? 4 : 0) + (p?.note && String(p.note).trim() ? 2 : 0) + (p?.manualOverride ? 1 : 0);
+}
+const importedAtOf = p => (Number.isFinite(p?.importedAt) ? p.importedAt
+  : Number.isFinite(p?.captureTime) ? p.captureTime : Infinity);
+
+/** 一組重複照片中決定保留哪張、刪哪些（不改原陣列）。 */
+export function pickDuplicateKeeper(group) {
+  const sorted = [...group].sort((a, b) =>
+    photoKeepScore(b) - photoKeepScore(a) || importedAtOf(a) - importedAtOf(b));
+  return { keep: sorted[0], remove: sorted.slice(1) };
+}
+
+/** 依 hash 分組找重複；沒 hash 的照片不參與（呼叫端先補算）。 */
+export function findDuplicateGroups(photos) {
+  const byHash = new Map();
+  for (const p of photos || []) {
+    if (!p?.hash) continue;
+    if (!byHash.has(p.hash)) byHash.set(p.hash, []);
+    byHash.get(p.hash).push(p);
+  }
+  return [...byHash.entries()].filter(([, g]) => g.length > 1)
+    .map(([hash, group]) => ({ hash, count: group.length, ...pickDuplicateKeeper(group) }));
+}
+
+/**
+ * 刪除副本前把資訊合併進保留的那張：星號、備註、手動分類都不遺失。
+ * 回傳要寫回 keep 的欄位（不直接改物件）。
+ */
+export function mergeDuplicateMetadata(keep, removes) {
+  const all = [keep, ...(removes || [])];
+  const notes = [...new Set(all.map(p => String(p.note || '').trim()).filter(Boolean))];
+  const manual = all.find(p => p.manualOverride);
+  return {
+    starred: all.some(p => p.starred),
+    note: notes.join('\n'),
+    manualOverride: !!manual,
+    subjectIds: manual ? [...(manual.subjectIds || [])] : [...(keep.subjectIds || [])],
+    primarySubjectId: manual ? (manual.primarySubjectId ?? null) : (keep.primarySubjectId ?? null),
+    mediaId: keep.mediaId ?? all.find(p => p.mediaId != null)?.mediaId ?? null,
+  };
+}
+
+// ---------- 上課時間篩選（重用 classifyPhoto，避免兩套邏輯） ----------
+export function isClassTime(date, slots, bufferMinutes = 10, resolveId = null) {
+  return classifyPhoto(date, slots, bufferMinutes, resolveId).matchType !== 'none';
+}
+
+/** items: [{dateTaken(ms)|captureTime(ms), ...}] → 只留上課時間（含緩衝）內的。 */
+export function filterClassTimeItems(items, slots, bufferMinutes = 10, resolveId = null) {
+  return (items || []).filter(it => {
+    const ms = it.dateTaken ?? it.captureTime;
+    return Number.isFinite(ms) && ms > 0 && isClassTime(new Date(ms), slots, bufferMinutes, resolveId);
+  });
 }
