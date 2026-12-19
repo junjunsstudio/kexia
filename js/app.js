@@ -1120,18 +1120,19 @@ async function importPhotoFiles(files) {
 function lightbox(id) {
   const p = photos.find(x => x.id === id);
   if (!p) return;
-  let zoom = 1;
   const names = p.subjectIds.map(x => subjectById(x)?.name).filter(Boolean).join('／') || '未分類';
   const dtLocal = new Date(p.captureTime - new Date(p.captureTime).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const { root, close } = openModal(`<h2>${esc(names)} ${p.starred ? '★' : ''}</h2>
-    <div class="lightbox-imgwrap"><img id="lbImg" src="${photoUrl(p)}" alt="課堂照片原圖"></div>
+    <div class="lightbox-imgwrap" id="lbWrap"><img id="lbImg" src="${photoUrl(p)}" alt="課堂照片原圖" draggable="false">
+      <div class="zoombar" role="group" aria-label="縮放">
+        <button id="zoomOut" aria-label="縮小">−</button><span id="zoomLabel">100%</span><button id="zoomIn" aria-label="放大">＋</button>
+      </div>
+    </div>
+    <p class="zoom-hint">雙指捏合或點兩下放大原圖，放大後可拖曳移動；再點兩下還原。</p>
     <div class="row" style="margin:.5rem 0">
       <span class="badge">${fmtDateTime(p.captureTime)}</span>
       <span class="badge">${SOURCE_LABEL[p.source] || p.source}</span>
       ${p.manualOverride ? '<span class="badge">手動歸屬</span>' : ''}
-      <div class="spacer"></div>
-      <button class="btn small" id="zoomOut">－</button><span id="zoomLabel">100%</span>
-      <button class="btn small" id="zoomIn">＋ 放大原圖</button>
     </div>
     <div class="field"><label>考前複習備註</label>
       <textarea id="lbNote" rows="2" placeholder="例如：這頁公式期末會考">${esc(p.note || '')}</textarea></div>
@@ -1149,11 +1150,71 @@ function lightbox(id) {
       <button class="btn primary" data-act="save">儲存</button>
     </div>`, { wide: true });
   const img = root.querySelector('#lbImg');
-  const setZoom = z => { zoom = Math.min(4, Math.max(1, z)); img.style.transform = `scale(${zoom})`;
-    root.querySelector('#zoomLabel').textContent = `${Math.round(zoom * 100)}%`; };
-  root.querySelector('#zoomIn').onclick = () => setZoom(zoom + 0.5);
-  root.querySelector('#zoomOut').onclick = () => setZoom(zoom - 0.5);
-  img.onclick = () => setZoom(zoom === 1 ? 2 : 1);
+  const wrap = root.querySelector('#lbWrap');
+  // 雙指捏合縮放＋拖曳平移＋點兩下切換（Pointer Events，手機/桌面共用）
+  let zoom = 1, tx = 0, ty = 0;
+  const clampPan = () => {
+    const maxX = Math.max(0, (img.clientWidth * zoom - wrap.clientWidth) / 2);
+    const maxY = Math.max(0, (img.clientHeight * zoom - wrap.clientHeight) / 2);
+    tx = Math.min(maxX, Math.max(-maxX, tx));
+    ty = Math.min(maxY, Math.max(-maxY, ty));
+  };
+  const applyZoom = () => {
+    zoom = Math.min(6, Math.max(1, zoom));
+    if (zoom === 1) { tx = 0; ty = 0; }
+    clampPan();
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${zoom})`;
+    root.querySelector('#zoomLabel').textContent = `${Math.round(zoom * 100)}%`;
+  };
+  const setZoom = z => { zoom = z; applyZoom(); };
+  root.querySelector('#zoomIn').onclick = e => { e.stopPropagation(); setZoom(zoom * 1.5); };
+  root.querySelector('#zoomOut').onclick = e => { e.stopPropagation(); setZoom(zoom / 1.5); };
+  const pointers = new Map();
+  let pinchDist = 0, lastTap = 0, moved = 0;
+  wrap.addEventListener('pointerdown', e => {
+    if (e.target.closest('.zoombar')) return;
+    wrap.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved = 0;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist > 0) zoom *= dist / pinchDist;
+      pinchDist = dist;
+      tx += dx / 2; ty += dy / 2;
+      applyZoom();
+    } else if (pointers.size === 1 && zoom > 1) {
+      tx += dx; ty += dy;
+      applyZoom();
+    }
+  });
+  const endPointer = e => {
+    const wasTap = pointers.size === 1 && moved < 8;
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchDist = 0;
+    if (wasTap && e.type === 'pointerup') {
+      const now = Date.now();
+      if (now - lastTap < 320) { setZoom(zoom > 1 ? 1 : 2.5); lastTap = 0; }
+      else lastTap = now;
+    }
+  };
+  wrap.addEventListener('pointerup', endPointer);
+  wrap.addEventListener('pointercancel', endPointer);
+  wrap.addEventListener('wheel', e => {
+    e.preventDefault();
+    setZoom(zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+  }, { passive: false });
   root.querySelector('[data-act=cancel]').onclick = close;
   root.querySelector('[data-act=star]').onclick = async () => {
     p.starred = !p.starred; await db.photoPut(p); close(); toast(p.starred ? '已標記重點' : '已取消星號'); render();
