@@ -2,15 +2,23 @@ package studio.junjun.classphoto;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ContentUris;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.os.Bundle;
 import android.util.Base64;
@@ -28,12 +36,18 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -53,6 +67,11 @@ public class MainActivity extends Activity {
     private static final int REQ_MEDIA_PERMISSION = 1003;
     private static final int REQ_NOTIFICATION_PERMISSION = 1004;
     private static final int SCAN_LIMIT = 5000;
+    // Processing-progress notification (v1.5): own channel + id, distinct
+    // from the daily reminder (ReminderHelper: channel daily_checkin, id 1001)
+    // so the two never overwrite each other.
+    private static final String PROGRESS_CHANNEL_ID = "processing_progress";
+    private static final int PROGRESS_NOTIFICATION_ID = 1002;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -65,6 +84,65 @@ public class MainActivity extends Activity {
     private long pendingScanStartMs = 0; // one-tap import date-range start (0 = all)
     private String pendingReminderAction = null; // "enable" | "test" awaiting permission
     private String pendingOpenView = null; // deep link from notification tap
+
+    // --- PDF bridge state (v1.5) ---
+    // Several PDFs may be open at once (import thumbnail + reader), keyed by
+    // an unguessable token. Temp files live in cacheDir/pdf-bridge with
+    // random names, are deleted on pdfClose/onDestroy, and leftovers from a
+    // crashed run are swept in onCreate so nothing sensitive lingers.
+    private static final long PDF_MAX_BYTES = 256L * 1024 * 1024;
+    private static final int PDF_MAX_RENDER_WIDTH = 4096;
+    private static final int PDF_MAX_RENDER_HEIGHT = 8192;
+    private final Map<String, PdfSession> pdfSessions = new ConcurrentHashMap<>();
+
+    private static class PdfSession {
+        final File file;
+        FileOutputStream out;      // non-null while chunks are being written
+        long bytesWritten = 0;
+        PdfRenderer renderer;      // non-null after a successful pdfOpenFinish
+        PdfSession(File file, FileOutputStream out) {
+            this.file = file;
+            this.out = out;
+        }
+    }
+
+    private File pdfTempDir() {
+        File dir = new File(getCacheDir(), "pdf-bridge");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /** Delete temp PDFs left behind by a previous (crashed/killed) run. */
+    private void sweepStalePdfTemps() {
+        File[] leftovers = pdfTempDir().listFiles();
+        if (leftovers == null) return;
+        for (File f : leftovers) {
+            try { f.delete(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** Close renderer/streams and delete the temp file. Caller holds the session lock. */
+    private void destroyPdfSession(PdfSession session) {
+        if (session.renderer != null) {
+            try { session.renderer.close(); } catch (Exception ignored) { }
+            session.renderer = null; // renderer.close() also closes its ParcelFileDescriptor
+        }
+        if (session.out != null) {
+            try { session.out.close(); } catch (IOException ignored) { }
+            session.out = null;
+        }
+        try { session.file.delete(); } catch (Exception ignored) { }
+    }
+
+    private void closeAllPdfSessions() {
+        for (Map.Entry<String, PdfSession> e : pdfSessions.entrySet()) {
+            if (pdfSessions.remove(e.getKey(), e.getValue())) {
+                synchronized (e.getValue()) {
+                    destroyPdfSession(e.getValue());
+                }
+            }
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -208,6 +286,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        sweepStalePdfTemps(); // no PDF temp files survive across app runs
         if (getIntent() != null) pendingOpenView = getIntent().getStringExtra("open_view");
         // Re-arm the daily reminder in case the alarm was lost (force-stop, OEM cleanup).
         ReminderHelper.reschedule(this);
@@ -415,6 +494,292 @@ public class MainActivity extends Activity {
             String view = pendingOpenView;
             pendingOpenView = null;
             return view == null ? "" : view;
+        }
+
+        // --- Processing-progress notification bridge (v1.5) ---
+        // JS reports long-running work (photo import / PDF rendering) so the
+        // user can leave the app and still see progress. All three methods
+        // are fire-and-forget and never throw into JS: when POST_NOTIFICATIONS
+        // is not granted (Android 13+) they silently do nothing and do NOT
+        // pop a permission request mid-processing (the reminder toggle owns
+        // asking). NotificationManager is thread-safe, so no UI-thread hop.
+
+        /**
+         * Show/update the ongoing progress notification, e.g.
+         * title「正在處理您的照片」, text「3 / 20 · 檔名」.
+         * total <= 0 shows an indeterminate bar; done is clamped to [0, total].
+         */
+        @JavascriptInterface
+        public void showProgressNotification(String title, String text, int done, int total) {
+            try {
+                NotificationManager nm = progressNotificationManager();
+                if (nm == null) return;
+                ensureProgressChannel(nm);
+                Notification.Builder builder = new Notification.Builder(
+                        MainActivity.this, PROGRESS_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_sys_download)
+                        .setContentTitle(title == null || title.isEmpty()
+                                ? "正在處理您的照片" : title)
+                        .setContentText(text == null ? "" : text)
+                        .setStyle(new Notification.BigTextStyle()
+                                .bigText(text == null ? "" : text))
+                        .setCategory(Notification.CATEGORY_PROGRESS)
+                        .setOngoing(true)        // not swipe-dismissible while running
+                        .setAutoCancel(false)
+                        .setOnlyAlertOnce(true)  // updates must not buzz repeatedly
+                        .setShowWhen(false)
+                        .setContentIntent(progressContentIntent());
+                if (total > 0) {
+                    builder.setProgress(total, Math.max(0, Math.min(done, total)), false);
+                } else {
+                    builder.setProgress(0, 0, true);
+                }
+                nm.notify(PROGRESS_NOTIFICATION_ID, builder.build());
+            } catch (Exception ignored) {
+                // Progress display is best-effort; never break the JS work loop.
+            }
+        }
+
+        /**
+         * Replace the progress notification (same id) with a finished one:
+         * no progress bar, not ongoing, swipe-dismissible, tap opens the app.
+         */
+        @JavascriptInterface
+        public void finishProgressNotification(String title, String text) {
+            try {
+                NotificationManager nm = progressNotificationManager();
+                if (nm == null) return;
+                ensureProgressChannel(nm);
+                Notification notification = new Notification.Builder(
+                        MainActivity.this, PROGRESS_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentTitle(title == null || title.isEmpty()
+                                ? "處理完成" : title)
+                        .setContentText(text == null ? "" : text)
+                        .setStyle(new Notification.BigTextStyle()
+                                .bigText(text == null ? "" : text))
+                        .setCategory(Notification.CATEGORY_PROGRESS)
+                        .setOngoing(false)
+                        .setAutoCancel(true)     // tap opens app and dismisses
+                        .setContentIntent(progressContentIntent())
+                        .build();
+                nm.notify(PROGRESS_NOTIFICATION_ID, notification);
+            } catch (Exception ignored) {
+            }
+        }
+
+        /** Remove the progress/finished notification. Safe when none is shown. */
+        @JavascriptInterface
+        public void cancelProgressNotification() {
+            try {
+                NotificationManager nm = (NotificationManager)
+                        getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(PROGRESS_NOTIFICATION_ID);
+            } catch (Exception ignored) {
+            }
+        }
+
+        /**
+         * NotificationManager, or null when notifications cannot be posted
+         * (POST_NOTIFICATIONS not granted on Android 13+, or notifications
+         * turned off for the app) so callers silently skip.
+         */
+        private NotificationManager progressNotificationManager() {
+            if (!ReminderHelper.hasNotificationPermission(MainActivity.this)) return null;
+            NotificationManager nm = (NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || !nm.areNotificationsEnabled()) return null;
+            return nm;
+        }
+
+        private void ensureProgressChannel(NotificationManager nm) {
+            if (nm.getNotificationChannel(PROGRESS_CHANNEL_ID) != null) return;
+            // LOW: progress updates stay in the shade without sound/vibration.
+            NotificationChannel channel = new NotificationChannel(
+                    PROGRESS_CHANNEL_ID, "處理進度",
+                    NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("匯入或處理照片、PDF 時的進度與完成通知");
+            nm.createNotificationChannel(channel);
+        }
+
+        /** Tap opens the app (existing task brought forward, like the reminder). */
+        private PendingIntent progressContentIntent() {
+            Intent open = new Intent(MainActivity.this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            return PendingIntent.getActivity(MainActivity.this,
+                    PROGRESS_NOTIFICATION_ID, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
+
+        // --- PDF bridge (v1.5) ---
+        // JS streams the picked PDF in base64 chunks (a whole-file base64
+        // string must never have to fit in memory), then renders pages to
+        // JPEG base64 on demand. All methods are synchronous; WebView calls
+        // them off the UI thread. PdfRenderer is not thread-safe and allows
+        // only one open page at a time, so every operation on a session is
+        // serialised on that session's lock (different PDFs stay parallel).
+
+        /**
+         * Start receiving a PDF: creates a randomly-named temp file in
+         * cacheDir and returns its token, or "" if the temp file could not
+         * be created.
+         */
+        @JavascriptInterface
+        public String pdfOpenBegin() {
+            try {
+                File file = File.createTempFile("pdf-", ".tmp", pdfTempDir());
+                String token = UUID.randomUUID().toString();
+                pdfSessions.put(token, new PdfSession(file, new FileOutputStream(file)));
+                return token;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        /** Append one base64 chunk to the temp file. False on any failure. */
+        @JavascriptInterface
+        public boolean pdfOpenChunk(String token, String base64) {
+            PdfSession session = token == null ? null : pdfSessions.get(token);
+            if (session == null || base64 == null) return false;
+            if (base64.isEmpty()) return true;
+            synchronized (session) {
+                if (session.out == null) return false; // already finished/closed
+                try {
+                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                    if (session.bytesWritten + bytes.length > PDF_MAX_BYTES) return false;
+                    session.out.write(bytes);
+                    session.bytesWritten += bytes.length;
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+        }
+
+        /**
+         * Finish receiving and open the PDF with PdfRenderer.
+         * Returns {"pageCount":N}, or {"error":"中文訊息"} — password-
+         * protected/unsupported-encryption PDFs (SecurityException) get a
+         * different message from damaged/unsupported files (IOException).
+         * On failure the session and temp file are cleaned up immediately,
+         * so a later pdfClose(token) is a harmless no-op. Calling this
+         * again after success just returns the page count again.
+         */
+        @JavascriptInterface
+        public String pdfOpenFinish(String token) {
+            PdfSession session = token == null ? null : pdfSessions.get(token);
+            if (session == null) return pdfErrorJson("PDF 開啟失敗，請重新選擇檔案");
+            synchronized (session) {
+                if (session.renderer != null) {
+                    return pdfPageCountJson(session.renderer.getPageCount());
+                }
+                if (session.out != null) {
+                    try { session.out.close(); } catch (IOException ignored) { }
+                    session.out = null;
+                }
+                ParcelFileDescriptor fd = null;
+                try {
+                    if (session.file.length() == 0) {
+                        throw new IOException("empty file");
+                    }
+                    fd = ParcelFileDescriptor.open(session.file,
+                            ParcelFileDescriptor.MODE_READ_ONLY);
+                    session.renderer = new PdfRenderer(fd);
+                    fd = null; // renderer owns the descriptor now
+                    int pageCount = session.renderer.getPageCount();
+                    if (pageCount <= 0) {
+                        throw new IOException("no pages");
+                    }
+                    return pdfPageCountJson(pageCount);
+                } catch (SecurityException e) {
+                    // Password required or unsupported security scheme.
+                    pdfSessions.remove(token, session);
+                    destroyPdfSession(session);
+                    return pdfErrorJson("這份 PDF 有密碼保護，目前不支援有密碼的 PDF，請先移除密碼再匯入");
+                } catch (Exception e) {
+                    if (fd != null) {
+                        try { fd.close(); } catch (IOException ignored) { }
+                    }
+                    pdfSessions.remove(token, session);
+                    destroyPdfSession(session);
+                    return pdfErrorJson("PDF 檔案已損壞或格式不支援，無法開啟");
+                }
+            }
+        }
+
+        private String pdfPageCountJson(int pageCount) {
+            try {
+                return new JSONObject().put("pageCount", pageCount).toString();
+            } catch (Exception e) {
+                return "{\"pageCount\":" + pageCount + "}";
+            }
+        }
+
+        private String pdfErrorJson(String message) {
+            try {
+                return new JSONObject().put("error", message).toString();
+            } catch (Exception e) {
+                return "{\"error\":" + JSONObject.quote(message) + "}";
+            }
+        }
+
+        /**
+         * Render one page (0-based) at targetWidth px wide (proportional
+         * height, white background) and return JPEG base64 without a data:
+         * prefix. Returns "" on any failure (unknown token, not finished,
+         * page out of range, render/encode error, out of memory).
+         */
+        @JavascriptInterface
+        public String pdfRenderPage(String token, int pageIndex, int targetWidth) {
+            PdfSession session = token == null ? null : pdfSessions.get(token);
+            if (session == null || targetWidth <= 0) return "";
+            synchronized (session) {
+                if (session.renderer == null) return "";
+                if (pageIndex < 0 || pageIndex >= session.renderer.getPageCount()) return "";
+                PdfRenderer.Page page = null;
+                Bitmap bitmap = null;
+                try {
+                    page = session.renderer.openPage(pageIndex);
+                    int pageWidth = Math.max(1, page.getWidth());
+                    int pageHeight = Math.max(1, page.getHeight());
+                    int width = Math.min(targetWidth, PDF_MAX_RENDER_WIDTH);
+                    int height = Math.max(1,
+                            Math.round((float) width * pageHeight / pageWidth));
+                    if (height > PDF_MAX_RENDER_HEIGHT) {
+                        // Extremely tall page: scale down proportionally so
+                        // the bitmap stays a sane size instead of OOMing.
+                        width = Math.max(1, Math.round(
+                                (float) width * PDF_MAX_RENDER_HEIGHT / height));
+                        height = PDF_MAX_RENDER_HEIGHT;
+                    }
+                    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    bitmap.eraseColor(Color.WHITE);
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 88, jpeg)) return "";
+                    return Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP);
+                } catch (Exception | OutOfMemoryError e) {
+                    return "";
+                } finally {
+                    if (page != null) {
+                        try { page.close(); } catch (Exception ignored) { }
+                    }
+                    if (bitmap != null) bitmap.recycle();
+                }
+            }
+        }
+
+        /** Close the renderer (if open) and delete the temp file. */
+        @JavascriptInterface
+        public void pdfClose(String token) {
+            if (token == null) return;
+            PdfSession session = pdfSessions.remove(token);
+            if (session == null) return;
+            synchronized (session) {
+                destroyPdfSession(session);
+            }
         }
     }
 
@@ -662,6 +1027,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        closeAllPdfSessions(); // delete PDF temp files, leave nothing behind
         if (webView != null) {
             webView.destroy();
             webView = null;

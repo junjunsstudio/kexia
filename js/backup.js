@@ -3,10 +3,16 @@
 // 加密：WebCrypto AES-256-GCM + PBKDF2-HMAC-SHA256（檔案副檔名 .zip.enc）。
 // 不碰 DOM / IndexedDB，可在瀏覽器與 Node 測試中共用（Blob / crypto.subtle 兩邊都有）。
 
-import { migrateToSemesters, normalizeImportRange, validateAlias } from './core.js';
+import {
+  migrateToSemesters, normalizeImportRange, validateAlias,
+  itemType, isPdfItem, pdfTitleFromName, PDF_MIME,
+  normalizeAnnotations, mergeAnnotations,
+} from './core.js';
 
 export const BACKUP_FORMAT = 'class-photo-organizer-backup';
-export const BACKUP_FORMAT_VERSION = 1;
+// v1：只有照片（項目無 type/title/pageCount）；v2：項目帶 type/title/pageCount，可含 PDF 筆記。
+// 還原接受 v1 與 v2（v1 項目補 type:'photo'），>2 拒絕（舊版 App 讀到 v2 也會以同理拒絕）。
+export const BACKUP_FORMAT_VERSION = 2;
 const ENC_MAGIC = 'CPOBK1\n'; // 加密備份檔頭，靠內容辨識不靠副檔名
 const PBKDF2_ITERATIONS = 210000;
 
@@ -251,32 +257,69 @@ export async function decryptBackupBlob(blob, password) {
 
 // ---------- 備份資料（manifest.json + data.json） ----------
 export function photoExtension(name, type) {
+  const mime = String(type || '').split(';')[0].trim().toLowerCase();
+  if (mime === PDF_MIME) return 'pdf';
   const fromName = /\.([a-z0-9]{2,5})$/i.exec(String(name || ''));
   if (fromName) return fromName[1].toLowerCase().replace('jpeg', 'jpg');
   const byType = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif' };
-  return byType[type] || 'jpg';
+  return byType[mime] || 'jpg';
 }
 
-const photoMeta = p => ({
-  id: p.id,
-  entry: `photos/${p.id}.${photoExtension(p.name, p.blob?.type || p.mime)}`,
-  mime: p.blob?.type || p.mime || 'image/jpeg',
-  size: p.blob?.size ?? p.size ?? 0,
-  semesterId: p.semesterId,
-  subjectIds: [...(p.subjectIds || [])],
-  primarySubjectId: p.primarySubjectId ?? null,
-  captureTime: p.captureTime, source: p.source || 'file',
-  starred: !!p.starred, note: p.note || '',
-  manualOverride: !!p.manualOverride,
-  hash: p.hash || null, name: p.name || '',
-  importedAt: p.importedAt ?? null,
-  lastModified: p.lastModified ?? null,
-  mediaId: p.mediaId ?? null,
-});
+// pageCount 正規化：正整數才保留，其餘（未知/壞值）一律 null。
+const normalizePageCount = v => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+};
+const cleanTitle = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 /**
- * 組備份資料。photos 為含 blob 的照片物件（只取 metadata，縮圖不備份、還原時重產）。
- * 回傳 {manifest, data}；data.version 為資料格式版本，預留未來升級。
+ * 把備份項目 metadata 的 type/title/pageCount/mime/annotations 正規化（回傳新物件，不改原物件）。
+ * PDF：mime 固定 application/pdf、title 缺失時由檔名推導、pageCount 正規化；
+ * 照片（含 v1 無 type 項目）：type:'photo'、pageCount:null。
+ * annotations 一律經 normalizeAnnotations 深拷貝驗證（舊備份缺欄位補 {}，惡意/壞資料丟棄夾值）。
+ */
+function normalizeItemMeta(meta) {
+  const type = itemType(meta);
+  const annotations = normalizeAnnotations(meta.annotations);
+  if (type === 'pdf') {
+    return {
+      ...meta, type, mime: PDF_MIME, annotations,
+      title: cleanTitle(meta.title) || pdfTitleFromName(meta.name),
+      pageCount: normalizePageCount(meta.pageCount),
+    };
+  }
+  return { ...meta, type, annotations, title: cleanTitle(meta.title), pageCount: null };
+}
+
+const photoMeta = p => {
+  const type = itemType(p);
+  const pdf = type === 'pdf';
+  return {
+    id: p.id,
+    type,
+    title: cleanTitle(p.title) || (pdf ? pdfTitleFromName(p.name) : null),
+    pageCount: pdf ? normalizePageCount(p.pageCount) : null,
+    // PDF 手寫註記深拷貝入備份（正規化同時擋壞資料）；照片恆為 {}
+    annotations: normalizeAnnotations(p.annotations),
+    entry: `photos/${p.id}.${pdf ? 'pdf' : photoExtension(p.name, p.blob?.type || p.mime)}`,
+    mime: pdf ? PDF_MIME : (p.blob?.type || p.mime || 'image/jpeg'),
+    size: p.blob?.size ?? p.size ?? 0,
+    semesterId: p.semesterId,
+    subjectIds: [...(p.subjectIds || [])],
+    primarySubjectId: p.primarySubjectId ?? null,
+    captureTime: p.captureTime, source: p.source || 'file',
+    starred: !!p.starred, note: p.note || '',
+    manualOverride: !!p.manualOverride,
+    hash: p.hash || null, name: p.name || '',
+    importedAt: p.importedAt ?? null,
+    lastModified: p.lastModified ?? null,
+    mediaId: p.mediaId ?? null,
+  };
+};
+
+/**
+ * 組備份資料。photos 為含 blob 的照片/PDF 物件（只取 metadata，縮圖不備份、還原時重產）。
+ * 回傳 {manifest, data}；data.version 為資料格式版本（目前 v2，含 PDF 筆記）。
  */
 export function buildBackupData({ state, photos, appVersion, exportedAt = new Date() }) {
   const { semesters, currentSemesterId } = migrateToSemesters(state);
@@ -287,7 +330,11 @@ export function buildBackupData({ state, photos, appVersion, exportedAt = new Da
     semesterCount: semesters.length,
     semesterNames: semesters.map(s => s.name),
     subjectCount: semesters.reduce((n, s) => n + s.subjects.length, 0),
+    // photoCount 語意維持「總項目數」（照片+PDF），舊 UI 顯示不變；
+    // 需要拆分時看 pdfCount / photoOnlyCount（photoCount = 兩者之和）。
     photoCount: metas.length,
+    pdfCount: metas.filter(m => m.type === 'pdf').length,
+    photoOnlyCount: metas.filter(m => m.type !== 'pdf').length,
     photoBytes: metas.reduce((n, m) => n + (m.size || 0), 0),
   };
   const data = {
@@ -301,12 +348,19 @@ export function buildBackupData({ state, photos, appVersion, exportedAt = new Da
   return { manifest, data };
 }
 
-/** 驗證並正規化 data.json；格式不符丟中文錯誤。 */
+/**
+ * 驗證並正規化 data.json；格式不符丟中文錯誤。
+ * 接受 v1（只有照片）與 v2（含 PDF）；v1 項目無 type，正規化時補 type:'photo'。
+ * 版本比目前格式新（>2）拒絕，避免舊版 App 誤還原看不懂的資料。
+ */
 export function validateBackupData(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('備份資料格式不正確');
   if (raw.format !== BACKUP_FORMAT) throw new Error('這不是課照整理的備份檔（format 不符）');
-  if (typeof raw.version !== 'number' || raw.version > BACKUP_FORMAT_VERSION) {
+  if (typeof raw.version === 'number' && raw.version > BACKUP_FORMAT_VERSION) {
     throw new Error(`備份格式版本 v${raw.version} 比目前 App 新，請先更新 App 再還原`);
+  }
+  if (!Number.isInteger(raw.version) || raw.version < 1) {
+    throw new Error('備份格式版本不正確');
   }
   if (!Array.isArray(raw.photos)) throw new Error('備份缺少照片清單');
   const { semesters, currentSemesterId } = migrateToSemesters(raw);
@@ -318,8 +372,10 @@ export function validateBackupData(raw) {
       }
     }
   }
-  const photos = raw.photos.filter(m => m && m.id && m.entry && /^photos\/[^/]+$/.test(m.entry));
-  if (photos.length !== raw.photos.length) throw new Error('備份照片清單有損壞的項目');
+  const valid = raw.photos.filter(m => m && m.id && m.entry && /^photos\/[^/]+$/.test(m.entry));
+  if (valid.length !== raw.photos.length) throw new Error('備份照片清單有損壞的項目');
+  // 正規化 type/title/pageCount/mime（v1 項目在此補 type:'photo'），不改原 raw 物件
+  const photos = valid.map(normalizeItemMeta);
   return {
     version: raw.version, appVersion: raw.appVersion || '',
     exportedAt: raw.exportedAt || '',
@@ -339,6 +395,7 @@ export function validateBackupData(raw) {
 // - 別名：本機已有設定優先，備份補上缺少的；簽到取聯集；設定保留本機現行值。
 // - 照片以（目標學期 + 內容 hash）去重：重複跳過，但星號/備註取聯集合併進既有那張；
 //   本機未手動分類而備份有手動分類時，採用備份的分類。
+//   PDF 重複跳過時 annotations 同樣取聯集（同頁合併、相同筆畫去重）。
 const slotKey = (slot, subjectsById) => [
   slot.weekday, slot.start, slot.end,
   ...(slot.subjectIds || []).map(id => subjectsById[id]?.name || id).sort(),
@@ -401,7 +458,9 @@ export function planMergeRestore(current, backup, existingPhotos, newId) {
   const usedIds = new Set((existingPhotos || []).map(p => p.id));
   const photoPlan = [];
   let added = 0, skipped = 0;
-  for (const meta of backup.photos) {
+  for (const rawMeta of backup.photos) {
+    // 即使呼叫端沒先 validate，也保證 type/title/pageCount/mime 完整保留到規劃結果
+    const meta = normalizeItemMeta(rawMeta);
     const targetSemesterId = semesterIdMap.get(meta.semesterId)
       || semesters[0].id;
     const subjectIds = (meta.subjectIds || [])
@@ -419,13 +478,25 @@ export function planMergeRestore(current, backup, existingPhotos, newId) {
           starred: !!dup.starred || !!meta.starred,
           note: notes.join('\n'),
           ...(adoptManual ? { manualOverride: true, subjectIds, primarySubjectId } : {}),
+          // 同內容即同一份 PDF：本機缺 type/title/pageCount 時用備份的補上（本機已有標題優先）；
+          // 註記取聯集（同頁合併、相同筆畫去重），兩邊的筆畫都不遺失
+          ...(isPdfItem(meta) ? {
+            type: 'pdf',
+            title: cleanTitle(dup.title) || meta.title,
+            pageCount: normalizePageCount(dup.pageCount) ?? meta.pageCount,
+            annotations: mergeAnnotations(dup.annotations, meta.annotations),
+          } : {}),
         },
       });
       continue;
     }
     const id = usedIds.has(meta.id) ? newId() : meta.id;
     usedIds.add(id);
-    const planned = { ...meta, id, semesterId: targetSemesterId, subjectIds, primarySubjectId };
+    // annotations 再深拷貝一份，planned 與 meta 不共用同一物件
+    const planned = {
+      ...meta, id, semesterId: targetSemesterId, subjectIds, primarySubjectId,
+      annotations: normalizeAnnotations(meta.annotations),
+    };
     if (meta.hash) byHash.set(`${targetSemesterId}\n${meta.hash}`, planned);
     added++;
     photoPlan.push({ meta, action: 'add', photo: planned });
@@ -444,7 +515,12 @@ export function planOverwriteRestore(backup) {
     aliases: { ...backup.aliases },
     checkins: [...backup.checkins],
     settings: { ...backup.settings, onboarded: true },
-    photoPlan: backup.photos.map(meta => ({ meta, action: 'add', photo: { ...meta } })),
+    // normalizeItemMeta 保證 type/title/pageCount/mime/annotations 完整保留
+    // （v1 項目補 type:'photo'、舊備份缺 annotations 補 {}）；photo 的註記再深拷貝不與 meta 共用
+    photoPlan: backup.photos.map(rawMeta => {
+      const meta = normalizeItemMeta(rawMeta);
+      return { meta, action: 'add', photo: { ...meta, annotations: normalizeAnnotations(meta.annotations) } };
+    }),
     stats: { addedPhotos: backup.photos.length, skippedDuplicates: 0, addedSemesters: backup.semesters.length },
   };
 }

@@ -87,6 +87,177 @@ export function shouldReclassify(photo) {
   return !Array.isArray(photo.subjectIds) || photo.subjectIds.length === 0;
 }
 
+// ---------- PDF 筆記 ----------
+// photos 陣列混入 PDF 筆記：{type:'pdf', title, pageCount, mime:'application/pdf', ...}，
+// 其餘欄位（subjectIds / starred / note / hash / semesterId…）與照片共用。
+// 舊照片沒有 type，一律視為 'photo'。
+
+export const PDF_MIME = 'application/pdf';
+
+/** 檔案是否為 PDF：副檔名 .pdf（不分大小寫）或 MIME 為 application/pdf，任一成立即可。 */
+export function isPdfFile(name, type) {
+  const mime = String(type || '').split(';')[0].trim().toLowerCase();
+  if (mime === PDF_MIME) return true;
+  return /\.pdf$/i.test(String(name || '').trim());
+}
+
+/**
+ * 由檔名推導 PDF 標題：去掉路徑與 .pdf 副檔名，底線/連字號轉空格並壓縮連續空白。
+ * 結果為空（無檔名、只有副檔名或符號）時回「未命名筆記」。
+ */
+export function pdfTitleFromName(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || '';
+  const title = base.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return title || '未命名筆記';
+}
+
+/**
+ * 項目類型：'pdf' | 'photo'。type 明確標示時以 type 為準；
+ * 無 type 時由 mime/檔名推斷（舊照片兩者皆非 PDF → 'photo'）。
+ */
+export function itemType(item) {
+  if (!item || typeof item !== 'object') return 'photo';
+  if (item.type === 'pdf' || item.type === 'photo') return item.type;
+  return isPdfFile(item.name, item.mime || item.blob?.type) ? 'pdf' : 'photo';
+}
+
+export function isPdfItem(item) {
+  return itemType(item) === 'pdf';
+}
+
+/**
+ * PDF 匯入分類規劃（純函式）：手動選了科目就用手動的（manualOverride=true），
+ * 否則依檔案時間用 classifyPhoto 比對課表；兩者皆無 → 未分類。
+ * options: {subjectIds?, primarySubjectId?, fileTime?（ms 或 Date；captureTime/lastModified 亦可）,
+ *           slots?, bufferMinutes?, resolveId?}
+ * 回傳 {subjectIds, primarySubjectId, manualOverride, matchType:'manual'|'exact'|'buffer'|'none', slotIds}
+ */
+export function planPdfImportClassification(options = {}) {
+  const manualIds = [...new Set((options.subjectIds || []).filter(Boolean))];
+  if (manualIds.length) {
+    return {
+      subjectIds: manualIds,
+      primarySubjectId: manualIds.includes(options.primarySubjectId)
+        ? options.primarySubjectId : manualIds[0],
+      manualOverride: true, matchType: 'manual', slotIds: [],
+    };
+  }
+  const rawTime = options.fileTime ?? options.captureTime ?? options.lastModified;
+  const date = rawTime instanceof Date ? rawTime
+    : (Number.isFinite(rawTime) && rawTime > 0 ? new Date(rawTime) : null);
+  if (!date || Number.isNaN(date.getTime())) {
+    return { subjectIds: [], primarySubjectId: null, manualOverride: false, matchType: 'none', slotIds: [] };
+  }
+  const r = classifyPhoto(date, options.slots || [], options.bufferMinutes ?? 10, options.resolveId || null);
+  return { ...r, manualOverride: false };
+}
+
+// ---------- PDF 註記（手寫筆畫） ----------
+// annotations: { "0": [stroke, ...], "2": [...] }，key 為 0 起算頁碼（字串）。
+// stroke: {tool:'pen'|'highlighter'|'eraser', color:'#rrggbb',
+//          width: 相對頁寬（0.004 ≈ 細筆）, points:[[x,y],...] 座標相對頁面 0-1}
+// 備份還原會吃外部檔案，正規化同時是防惡意備份的邊界：非法資料丟棄、座標夾值、數量截斷。
+
+export const ANNOTATION_TOOLS = ['pen', 'highlighter', 'eraser'];
+export const ANNOTATION_LIMITS = Object.freeze({
+  maxPageIndex: 9999,       // 合法頁碼上限
+  maxPages: 1000,           // 最多保留有註記的頁數（取頁碼最小者）
+  maxStrokesPerPage: 2000,
+  maxTotalStrokes: 20000,
+  maxPointsPerStroke: 5000,
+  maxTotalPoints: 200000,
+  maxWidth: 0.1,            // 筆寬上限（頁寬的 10%）
+});
+
+const clamp01 = v => Math.min(1, Math.max(0, v));
+
+/** 單一筆畫正規化；不合法回 null。只保留 tool/color/width/points，深拷貝。 */
+function normalizeStroke(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!ANNOTATION_TOOLS.includes(raw.tool)) return null;
+  let color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color)
+    ? raw.color.toLowerCase() : null;
+  if (!color) {
+    if (raw.tool !== 'eraser') return null; // 橡皮擦顏色無意義，缺省補黑；其餘工具必須有合法顏色
+    color = '#000000';
+  }
+  if (typeof raw.width !== 'number' || !Number.isFinite(raw.width) || raw.width <= 0) return null;
+  const width = Math.min(raw.width, ANNOTATION_LIMITS.maxWidth);
+  if (!Array.isArray(raw.points)) return null;
+  const points = [];
+  for (const pt of raw.points.slice(0, ANNOTATION_LIMITS.maxPointsPerStroke)) {
+    if (Array.isArray(pt) && pt.length >= 2 &&
+        typeof pt[0] === 'number' && Number.isFinite(pt[0]) &&
+        typeof pt[1] === 'number' && Number.isFinite(pt[1])) {
+      points.push([clamp01(pt[0]), clamp01(pt[1])]);
+    }
+  }
+  if (!points.length) return null;
+  return { tool: raw.tool, color, width, points };
+}
+
+/**
+ * 註記正規化（深拷貝，不改原物件）：
+ * - 只保留合法頁碼 key（非負整數；"01" 正規化為 "1" 並與同頁合併）與合法筆畫；
+ * - 座標夾在 0-1、筆寬夾上限、顏色轉小寫、額外欄位丟棄、空頁省略；
+ * - 超過 ANNOTATION_LIMITS 的頁/筆畫/點數依頁碼與原順序截斷（不整份拒絕）。
+ * 非物件輸入（含舊備份缺欄位）回 {}。
+ */
+export function normalizeAnnotations(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const byPage = new Map(); // pageIndex -> raw strokes（合併 "01"/"1" 這類同頁 key）
+  for (const [key, strokes] of Object.entries(raw)) {
+    if (!/^\d+$/.test(key) || !Array.isArray(strokes)) continue;
+    const page = Number(key);
+    if (page > ANNOTATION_LIMITS.maxPageIndex) continue;
+    byPage.set(page, [...(byPage.get(page) || []), ...strokes]);
+  }
+  const out = {};
+  let totalStrokes = 0, totalPoints = 0;
+  const pages = [...byPage.keys()].sort((a, b) => a - b).slice(0, ANNOTATION_LIMITS.maxPages);
+  for (const page of pages) {
+    const kept = [];
+    for (const rawStroke of byPage.get(page).slice(0, ANNOTATION_LIMITS.maxStrokesPerPage)) {
+      if (totalStrokes >= ANNOTATION_LIMITS.maxTotalStrokes) break;
+      if (totalPoints >= ANNOTATION_LIMITS.maxTotalPoints) break;
+      const stroke = normalizeStroke(rawStroke);
+      if (!stroke) continue;
+      const budget = ANNOTATION_LIMITS.maxTotalPoints - totalPoints;
+      if (stroke.points.length > budget) stroke.points = stroke.points.slice(0, budget);
+      kept.push(stroke);
+      totalStrokes++;
+      totalPoints += stroke.points.length;
+    }
+    if (kept.length) out[String(page)] = kept;
+    if (totalStrokes >= ANNOTATION_LIMITS.maxTotalStrokes ||
+        totalPoints >= ANNOTATION_LIMITS.maxTotalPoints) break;
+  }
+  return out;
+}
+
+/**
+ * 兩份註記取聯集（深拷貝）：同頁筆畫合併（a 在前、b 的新筆畫接後），
+ * 完全相同的筆畫（tool/color/width/points 皆同，經正規化後比較）去重。
+ * 結果再套一次數量上限。橡皮擦筆畫順序保留原相對位置，聯集為盡力而為。
+ */
+export function mergeAnnotations(a, b) {
+  const merged = normalizeAnnotations(a);
+  const seen = new Map(); // page -> Set<stroke JSON>
+  for (const [page, strokes] of Object.entries(merged)) {
+    seen.set(page, new Set(strokes.map(s => JSON.stringify(s))));
+  }
+  for (const [page, strokes] of Object.entries(normalizeAnnotations(b))) {
+    if (!merged[page]) { merged[page] = []; seen.set(page, new Set()); }
+    for (const stroke of strokes) {
+      const key = JSON.stringify(stroke);
+      if (seen.get(page).has(key)) continue;
+      seen.get(page).add(key);
+      merged[page].push(stroke);
+    }
+  }
+  return normalizeAnnotations(merged);
+}
+
 
 // ---------- 科目別名 / 合併 ----------
 // aliases: { 來源科目名: 目標科目名 }，例如 { '專業課輔A': '電工機械' }
@@ -381,6 +552,8 @@ export function mergeDuplicateMetadata(keep, removes) {
     subjectIds: manual ? [...(manual.subjectIds || [])] : [...(keep.subjectIds || [])],
     primarySubjectId: manual ? (manual.primarySubjectId ?? null) : (keep.primarySubjectId ?? null),
     mediaId: keep.mediaId ?? all.find(p => p.mediaId != null)?.mediaId ?? null,
+    // PDF 重複檔：各副本的註記取聯集，刪副本不遺失筆畫（照片恆為 {}）
+    annotations: all.reduce((acc, p) => mergeAnnotations(acc, p.annotations), {}),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
   toggleSelected, selectAllInList, isAllSelected,
   nextReminderDate, reminderBodiesByWeekday,
+  isPdfFile, pdfTitleFromName, isPdfItem,
 } from './core.js';
 import * as db from './db.js';
 import {
@@ -18,10 +19,10 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
-const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
+const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
 
 let state = {
   semesters: [{ id: 'semester-1', name: '本學期', subjects: [], slots: [], importedMediaIds: [] }],
@@ -42,7 +43,7 @@ function loadSemesterMirrors() {
   state.currentSemesterId = sem.id;
   state.subjects = sem.subjects; state.slots = sem.slots; state.importedMediaIds = sem.importedMediaIds;
 }
-let photos = []; // {id, blob, thumbBlob, captureTime(ms), source, subjectIds, primarySubjectId, manualOverride, starred, note, name}
+let photos = []; // 項目：照片或 PDF 筆記 {id, type:'photo'|'pdf', title?, pageCount?, blob, thumbBlob, captureTime, source, subjectIds, primarySubjectId, manualOverride, starred, note, name}
 const urlCache = new Map();
 const ui = {
   view: 'home', subjectId: null, search: '', sortDesc: true,
@@ -100,6 +101,59 @@ const emptyState = (icon, title, desc, buttons = '') =>
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+// ---------- 全域處理進度（橫幅 + APK 原生進度通知，可取消） ----------
+let activeProgress = null;
+const yieldToUi = () => new Promise(r => setTimeout(r, 0));
+function nativeProgress(method, ...args) {
+  try {
+    if (window.AndroidBridge && typeof AndroidBridge[method] === 'function') {
+      AndroidBridge[method](...args);
+    }
+  } catch { /* 權限未開或舊外殼：只顯示 App 內橫幅 */ }
+}
+/** 開始一個處理任務。回傳 {update(done,label), finish(title,text), cancelled()}。
+ *  橫幅全域顯示，可切換頁面繼續瀏覽；APK 同步顯示系統進度通知。 */
+function startProgress({ title, total = 0, cancellable = true } = {}) {
+  const banner = $('#progressBanner');
+  const titleEl = $('#progressTitle'), textEl = $('#progressText');
+  const barEl = $('#progressBar'), cancelBtn = $('#progressCancelBtn');
+  const task = { cancelled: false, done: 0, total, title, lastNativeAt: 0 };
+  activeProgress = task;
+  titleEl.textContent = title;
+  textEl.textContent = total ? `0 / ${total}` : '處理中…';
+  barEl.style.width = '0%';
+  cancelBtn.hidden = !cancellable;
+  cancelBtn.onclick = () => {
+    task.cancelled = true;
+    textEl.textContent = '取消中…已處理的會保留';
+    cancelBtn.disabled = true;
+  };
+  banner.hidden = false;
+  nativeProgress('showProgressNotification', title, total ? `0 / ${total}` : '處理中…', 0, total);
+  return {
+    get cancelled() { return task.cancelled; },
+    update(done, label = '') {
+      task.done = done;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      barEl.style.width = `${pct}%`;
+      const text = total ? `${done} / ${total}（${pct}%）${label ? ` · ${label}` : ''}` : label;
+      textEl.textContent = text;
+      const now = Date.now();
+      if (now - task.lastNativeAt > 400 || done >= total) {
+        task.lastNativeAt = now;
+        nativeProgress('showProgressNotification', title, text, done, total);
+      }
+    },
+    finish(doneTitle, doneText) {
+      if (activeProgress === task) activeProgress = null;
+      banner.hidden = true;
+      cancelBtn.disabled = false;
+      if (doneTitle) nativeProgress('finishProgressNotification', doneTitle, doneText || '');
+      else nativeProgress('cancelProgressNotification');
+    },
+  };
 }
 async function saveState() {
   syncSemesterMirrors();
@@ -182,16 +236,17 @@ function homeHtml() {
   const unclassified = mine.length - archived;
   const q = ui.search.trim();
   const subjects = visibleSubjects().filter(s => !q || s.name.includes(q) || (s.note || '').includes(q));
+  const itemMatches = q ? mine.filter(p => (p.title || '').includes(q) || (p.note || '').includes(q) || (p.name || '').includes(q)) : [];
   const cards = subjects.map(s => {
     const list = photosOfSubject(s.id);
     const latest = [...list].sort((a, b) => b.captureTime - a.captureTime)[0];
     return `<button class="card" data-subject="${s.id}" aria-label="開啟${esc(s.name)}">
       <div class="thumb" style="background:linear-gradient(135deg,color-mix(in srgb,${s.color} 34%,#171a24),color-mix(in srgb,${s.color} 14%,#171a24))">
-        ${latest ? `<img src="${photoUrl(latest, true)}" alt="">` : `<span class="initial" style="color:color-mix(in srgb,${s.color} 55%,#fff)" aria-hidden="true">${esc(s.name.slice(0, 1))}</span>`}
+        ${latest?.thumbBlob ? `<img src="${photoUrl(latest, true)}" alt="">` : latest && isPdfItem(latest) ? `<span class="pdf-thumb-ic" aria-hidden="true">PDF</span>` : latest ? `<img src="${photoUrl(latest, true)}" alt="">` : `<span class="initial" style="color:color-mix(in srgb,${s.color} 55%,#fff)" aria-hidden="true">${esc(s.name.slice(0, 1))}</span>`}
       </div><div class="body">
         <div class="name"><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</div>
         <div class="meta">${esc(slotSummary(s.id))}${s.note ? ` · ${esc(s.note)}` : ''}</div>
-        <div class="count-row"><span class="count">${list.length}</span> 張照片</div>
+        <div class="count-row"><span class="count">${list.length}</span> 項${list.some(isPdfItem) ? `（含 ${list.filter(isPdfItem).length} 份 PDF）` : '照片'}</div>
       </div></button>`;
   }).join('');
   const unLatest = [...photosOfSubject('unclassified')].sort((a, b) => b.captureTime - a.captureTime)[0];
@@ -208,8 +263,8 @@ function homeHtml() {
   </div>
   <div class="stats">
     <div class="stat"><b>${visibleSubjects().length}</b><span>科目資料夾</span></div>
-    <div class="stat"><b>${archived}</b><span>已歸檔照片</span></div>
-    <div class="stat"><b>${unclassified}</b><span>未分類照片</span></div>
+    <div class="stat"><b>${archived}</b><span>已歸檔項目</span></div>
+    <div class="stat"><b>${unclassified}</b><span>未分類項目</span></div>
   </div>
   <div class="quick-panel">
     <button class="btn primary block" id="oneClickImportBtn">一鍵匯入上課照片</button>
@@ -217,12 +272,15 @@ function homeHtml() {
     <label class="check-row"><input type="checkbox" id="onlyClassTimeCheck" ${state.settings.onlyClassTimeManual ? 'checked' : ''}>
       <span>手動選照片時，只匯入上課時間且在匯入範圍內的照片（其餘自動濾掉）</span></label>
     <div class="row">
-      <button class="btn danger-outline" id="batchDeleteEntryBtn">批次刪除／整理照片</button>
-      <button class="btn small" id="dupCleanupBtn">整理重複照片</button>
+      <button class="btn" id="importPdfBtn">匯入 PDF 筆記</button>
+      <button class="btn danger-outline" id="batchDeleteEntryBtn">批次刪除／整理</button>
+      <button class="btn small" id="dupCleanupBtn">整理重複項目</button>
     </div>
+    <p class="muted small">學習筆記不只照片：老師給的 PDF 講義、掃描筆記也能匯入，選科目與日期後與照片混排。
+    目前支援 PDF；Word／PowerPoint 請先轉成 PDF 再匯入。</p>
   </div>
   <div class="toolbar">
-    <input class="searchbar" id="search" type="search" placeholder="搜尋科目或教室…" value="${esc(ui.search)}" aria-label="搜尋科目">
+    <input class="searchbar" id="search" type="search" placeholder="搜尋科目、教室或 PDF 標題…" value="${esc(ui.search)}" aria-label="搜尋科目或 PDF 標題">
     <div class="actions">
       <button class="btn" id="addSubjectBtn">＋ 新增科目</button>
       <button class="btn" id="reclassifyBtn" title="課表改好後，把未分類照片重新比對（不動手動修正過的）">重新比對未分類</button>
@@ -231,12 +289,14 @@ function homeHtml() {
   ${state.subjects.length === 0 ? emptyState('calendar', '還沒有課表',
     '先匯入課表，之後匯入的照片就會自動分類。',
     '<button class="btn primary" id="emptyImportSchedule">匯入課表</button><button class="btn" id="emptyDemo">載入體驗範例</button>') : ''}
+  ${q && itemMatches.length ? `<h2>符合「${esc(q)}」的筆記</h2>${photoGridHtml(itemMatches)}` : ''}
+  ${q && !itemMatches.length && !subjects.length ? emptyState('folder', '找不到符合的科目或筆記', '換個關鍵字試試，或清除搜尋。') : ''}
   <div class="grid">${cards}
     <button class="card" data-subject="unclassified" aria-label="開啟未分類照片">
-      <div class="thumb">${unLatest ? `<img src="${photoUrl(unLatest, true)}" alt="">` : `<span class="folder-ic" aria-hidden="true">${ICONS.folder}</span>`}</div>
+      <div class="thumb">${unLatest?.thumbBlob || (unLatest && !isPdfItem(unLatest)) ? `<img src="${photoUrl(unLatest, true)}" alt="">` : unLatest ? `<span class="pdf-thumb-ic" aria-hidden="true">PDF</span>` : `<span class="folder-ic" aria-hidden="true">${ICONS.folder}</span>`}</div>
       <div class="body"><div class="name"><span class="dot" style="background:#9aa0b5"></span>未分類照片</div>
       <div class="meta">課外或時間對不上課表的照片</div>
-      <div class="count-row"><span class="count">${unclassified}</span> 張照片</div></div>
+      <div class="count-row"><span class="count">${unclassified}</span> 項</div></div>
     </button>
   </div>`;
 }
@@ -247,6 +307,8 @@ function bindHome() {
   search.oninput = () => { ui.search = search.value; const pos = search.selectionStart; render();
     const s2 = $('#search'); s2.focus(); s2.setSelectionRange(pos, pos); };
   $('#oneClickImportBtn').onclick = oneClickImport;
+  $('#importPdfBtn').onclick = () => $('#pdfInput').click();
+  bindPhotoGrid();
   $('#dupCleanupBtn').onclick = duplicateCleanup;
   $('#batchDeleteEntryBtn').onclick = () => { navigate('subject', 'all'); ui.batch = true; render(); };
   $('#semesterSelect').onchange = e => switchSemester(e.target.value);
@@ -283,10 +345,13 @@ function photoGridHtml(list) {
   for (const p of sorted) {
     const d = fmtDate(p.captureTime);
     if (d !== lastDate) { if (lastDate) html += '</div>'; html += `<div class="datehead">${d}</div><div class="photos">`; lastDate = d; }
-    html += `<button class="photo" data-photo="${p.id}" aria-label="照片 ${fmtDateTime(p.captureTime)}">
-      <img src="${photoUrl(p, true)}" alt="" loading="lazy">
+    const pdf = isPdfItem(p);
+    html += `<button class="photo${pdf ? ' pdf-card' : ''}" data-photo="${p.id}" aria-label="${pdf ? `PDF 筆記 ${esc(p.title || p.name || '')}` : `照片 ${fmtDateTime(p.captureTime)}`}">
+      ${p.thumbBlob || !pdf ? `<img src="${photoUrl(p, true)}" alt="" loading="lazy">` : `<span class="pdf-card-ic" aria-hidden="true">PDF</span>`}
+      ${pdf ? `<span class="pdf-badge">PDF${p.pageCount ? ` · ${p.pageCount} 頁` : ''}</span>
+      <span class="pdf-title">${esc(p.title || pdfTitleFromName(p.name))}</span>` : ''}
       ${p.starred ? '<span class="star" aria-label="重點">★</span>' : ''}
-      ${ui.batch ? `<input type="checkbox" class="check" data-check="${p.id}" ${ui.selected.has(p.id) ? 'checked' : ''} aria-label="選取照片">` : ''}
+      ${ui.batch ? `<input type="checkbox" class="check" data-check="${p.id}" ${ui.selected.has(p.id) ? 'checked' : ''} aria-label="選取項目">` : ''}
       <span class="tag">${fmtDateTime(p.captureTime).slice(5)}</span></button>`;
   }
   return html + '</div>';
@@ -297,7 +362,7 @@ function bindPhotoGrid() {
       ui.selected = toggleSelected(ui.selected, el.dataset.photo);
       render(); return;
     }
-    lightbox(el.dataset.photo);
+    openItem(el.dataset.photo);
   });
 }
 
@@ -363,7 +428,7 @@ function subjectHtml() {
     <button class="btn danger-outline" id="batchBtn">${ui.batch ? '完成整理' : '批次刪除／整理'}</button></div>
   <div class="page-head" style="margin-top:.6rem"><h1><span class="dot" style="background:${s.color};display:inline-block;vertical-align:middle"></span> ${esc(s.name)}</h1>
   <p>${isAll ? `「${esc(currentSemester().name)}」的全部照片，可批次刪除或移動。`
-    : isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 張</p></div>
+    : isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 項</p></div>
   ${batchBarHtml(list)}
   ${photoGridHtml(list)}`;
 }
@@ -385,7 +450,7 @@ function starredHtml() {
   const list = semPhotos().filter(p => p.starred);
   return `<div class="row"><div class="spacer"></div>
     <button class="btn danger-outline" id="batchBtn">${ui.batch ? '完成整理' : '批次刪除／整理'}</button></div>
-    <div class="page-head" style="margin-top:.6rem"><h1>重點筆記</h1><p>「${esc(currentSemester().name)}」標記星號的照片，考前一次複習。共 ${list.length} 張。</p></div>
+    <div class="page-head" style="margin-top:.6rem"><h1>重點筆記</h1><p>「${esc(currentSemester().name)}」標記星號的照片，考前一次複習。共 ${list.length} 項。</p></div>
     ${batchBarHtml(list)}
     ${list.length ? photoGridHtml(list) : emptyState('star', '還沒有重點筆記', '打開任一張照片，按「標記重點」，考前就能在這裡一次複習。')}`;
 }
@@ -524,10 +589,10 @@ function todayHtml() {
     ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.name || '')}</span>`).join('')}</div>`).join('')
     : emptyState('calendar', '今天沒有排課', '課表上今天沒有課程，還是可以匯入照片整理。')}
   <h2>複習佇列</h2>
-  <p class="muted small">星號重點＋最近 7 天還沒寫備註的照片。</p>
+  <p class="muted small">星號重點＋最近 7 天還沒寫備註的照片與 PDF 筆記。</p>
   ${review.length ? review.map(p => `<div class="review-item">
-      <img src="${photoUrl(p, true)}" alt="">
-      <div class="grow"><strong>${esc(p.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類')}</strong>
+      ${p.thumbBlob || !isPdfItem(p) ? `<img src="${photoUrl(p, true)}" alt="">` : '<span class="pdf-thumb-ic small" aria-hidden="true">PDF</span>'}
+      <div class="grow"><strong>${isPdfItem(p) ? esc(p.title || pdfTitleFromName(p.name)) + ' · ' : ''}${esc(p.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類')}</strong>
       <div class="muted small">${fmtDateTime(p.captureTime)}${p.starred ? ' · ★ 重點' : ''}</div></div>
       <button class="btn small" data-review="${p.id}">打開</button></div>`).join('')
     : emptyState('check', '目前沒有待複習的照片', '星號重點和最近 7 天的照片會出現在這裡。')}`;
@@ -540,7 +605,7 @@ function bindToday() {
     await saveState(); toast('簽到成功，今天也整理一下照片吧'); render();
   };
   $('#todayImportBtn').onclick = () => $('#photoInput').click();
-  document.querySelectorAll('[data-review]').forEach(el => el.onclick = () => lightbox(el.dataset.review));
+  document.querySelectorAll('[data-review]').forEach(el => el.onclick = () => openItem(el.dataset.review));
 }
 
 // ---------- 課表 ----------
@@ -773,16 +838,27 @@ function settingsHtml() {
         <span style="display:block"><strong>${label}</strong><span>${desc}</span></span></label>`).join('')}
     <p class="muted small">只影響之後匯入的照片。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
     <div class="kv"><span>本機儲存用量</span><strong id="storageUsage">計算中…</strong></div>
+    <div class="kv"><span>照片 / PDF 筆記占用</span><strong>${fmtBytes(photos.filter(x => !isPdfItem(x)).reduce((n, x) => n + (x.blob?.size || 0), 0))} / ${fmtBytes(photos.filter(isPdfItem).reduce((n, x) => n + (x.blob?.size || 0), 0))}（${photos.filter(isPdfItem).length} 份 PDF）</strong></div>
   </div>
   ${reminderPanelHtml()}
+  <div class="panel"><h2 style="margin-top:0">PDF 筆記模組（選填下載）</h2>
+    <p class="muted small">${hasNativePdf()
+      ? 'Android 版用系統內建 PDF 渲染，不需另外下載、完全離線，註記（畫筆／螢光筆／橡皮擦）以向量筆畫存在本機，不改原始 PDF。'
+      : `網頁版開啟 PDF 時才下載閱讀模組（${PDF_MODULE_SIZE}），之後快取離線可用；未下載前 PDF 可先匯入存檔分類。
+         目前狀態：<strong>${pdfModuleReady() ? '已下載' : '尚未下載'}</strong>。註記以向量筆畫存在本機，不改原始 PDF。`}</p>
+    <div class="row">
+      <button class="btn" id="setImportPdf">匯入 PDF 筆記</button>
+      ${hasNativePdf() ? '' : '<button class="btn" id="clearPdfModuleBtn">清除 PDF 模組快取（省空間）</button>'}
+    </div>
+  </div>
   <div class="panel"><h2 style="margin-top:0">完整備份／還原</h2>
     <p class="muted small">把<strong>全部學期、課表、科目、設定與照片原圖</strong>打包成單一備份檔，
-    換手機或資料遺失時可完整還原。目前共 ${photos.length} 張照片（約 ${fmtBytes(photos.reduce((n, p) => n + (p.blob?.size || 0), 0))}）、${state.semesters.length} 個學期。</p>
+    換手機或資料遺失時可完整還原。目前共 ${photos.length} 項（照片 ${photos.filter(x => !isPdfItem(x)).length} 張、PDF ${photos.filter(isPdfItem).length} 份，約 ${fmtBytes(photos.reduce((n, p) => n + (p.blob?.size || 0), 0))}）、${state.semesters.length} 個學期。</p>
     <div class="row">
       <button class="btn primary" id="backupExportBtn">匯出完整備份</button>
       <button class="btn" id="backupRestoreBtn">從備份還原</button>
     </div>
-    <p class="muted small">⚠️ 備份檔含你的全部照片，請妥善保管，不要傳給不信任的人。
+    <p class="muted small">⚠️ 備份檔含你的全部照片與 PDF 筆記，請妥善保管，不要傳給不信任的人。
     匯出時可勾選密碼加密（AES-256），但忘記密碼將無法還原。</p>
   </div>
   <div class="panel"><h2 style="margin-top:0">設定備份與資料</h2>
@@ -877,6 +953,13 @@ function bindSettings() {
     await saveState(); toast(`匯入範圍：${rangeStartLabel()}`); render();
   };
   $('#setDupCleanup').onclick = duplicateCleanup;
+  $('#setImportPdf').onclick = () => $('#pdfInput').click();
+  const clearPdfBtn = $('#clearPdfModuleBtn');
+  if (clearPdfBtn) clearPdfBtn.onclick = async () => {
+    await clearPdfModuleCache();
+    toast('PDF 模組快取已清除，下次開啟 PDF 會重新下載');
+    render();
+  };
   $('#setOneClick').onclick = oneClickImport;
   $('#aliasAddBtn').onclick = async () => {
     const source = $('#aliasSource').value, target = $('#aliasTarget').value;
@@ -1680,9 +1763,9 @@ async function duplicateCleanup() {
     const names = g.keep.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類';
     const badges = [g.keep.starred ? '★重點' : '', g.keep.note ? '有備註' : '', g.keep.manualOverride ? '手動分類' : '']
       .filter(Boolean).join(' · ');
-    return `<div class="dup-row"><img src="${photoUrl(g.keep, true)}" alt="">
-      <div><strong>${esc(names)}</strong> <span class="muted small">${fmtDateTime(g.keep.captureTime)}</span>
-      <div class="muted small">共 ${g.count} 張相同，保留 1 張${badges ? `（${badges}）` : ''}，刪 ${g.remove.length} 張副本</div></div></div>`;
+    return `<div class="dup-row">${g.keep.thumbBlob || !isPdfItem(g.keep) ? `<img src="${photoUrl(g.keep, true)}" alt="">` : '<span class="pdf-thumb-ic" aria-hidden="true">PDF</span>'}
+      <div><strong>${isPdfItem(g.keep) ? esc(g.keep.title || pdfTitleFromName(g.keep.name)) + ' · ' : ''}${esc(names)}</strong> <span class="muted small">${fmtDateTime(g.keep.captureTime)}</span>
+      <div class="muted small">共 ${g.count} 項相同，保留 1 項${badges ? `（${badges}）` : ''}，刪 ${g.remove.length} 項副本</div></div></div>`;
   }).join('');
   const { root: r, close: c } = openModal(`<h2>整理重複照片</h2>
     <p>找到 <strong>${groups.length} 組</strong>重複，可刪除 <strong>${removable} 張</strong>副本。</p>
@@ -1716,11 +1799,11 @@ function exportBackupFlow() {
   const totalBytes = photos.reduce((n, p) => n + (p.blob?.size || 0), 0);
   const { root, close } = openModal(`<h2>匯出完整備份</h2>
     <div class="kv"><span>學期</span><strong>${state.semesters.length} 個（${esc(state.semesters.map(s => s.name).join('、'))}）</strong></div>
-    <div class="kv"><span>照片</span><strong>${photos.length} 張</strong></div>
+    <div class="kv"><span>照片與 PDF 筆記</span><strong>${photos.length} 項（PDF ${photos.filter(isPdfItem).length} 份）</strong></div>
     <div class="kv"><span>預估大小</span><strong>約 ${fmtBytes(totalBytes)}</strong></div>
-    <p class="muted small">備份包含全部學期、課表、科目、別名、設定、簽到與照片原圖（縮圖不備份，還原時自動重產）。
+    <p class="muted small">備份包含全部學期、課表、科目、別名、設定、簽到、照片原圖與 PDF 筆記（縮圖不備份，還原時自動重產）。
     格式為標準 ZIP，之後可用本 App 還原。</p>
-    <p class="muted small">⚠️ 備份檔含你的全部照片，請妥善保管，不要傳給不信任的人。</p>
+    <p class="muted small">⚠️ 備份檔含你的全部照片與 PDF 筆記，請妥善保管，不要傳給不信任的人。</p>
     <label class="check-row"><input type="checkbox" id="bkEncrypt">
       <span>密碼加密備份（AES-256）<span class="muted small" style="display:block">忘記密碼將無法還原，沒有找回方式。</span></span></label>
     <div id="bkPwFields" hidden>
@@ -1744,10 +1827,9 @@ function exportBackupFlow() {
       if (password !== root.querySelector('#bkPw2').value) return toast('兩次密碼不一致');
     }
     close();
-    const { root: pr, close: pc } = openModal(`<h2>打包備份中…</h2>
-      <div class="progress"><i id="bkBar" style="width:0%"></i></div><p class="small" id="bkStatus"></p>
-      <p class="muted small">打包完成後會跳出儲存位置選擇（Android 版）或直接下載（網頁版）。</p>`);
-    const bar = pr.querySelector('#bkBar'), status = pr.querySelector('#bkStatus');
+    const progress = startProgress({ title: '正在打包完整備份', total: photos.length });
+    const status = { set textContent(v) { progress.update(progressDone, v); } };
+    let progressDone = 0;
     try {
       await ensurePhotoHashes((done, total) => {
         status.textContent = `補算照片雜湊中… ${done} / ${total}`;
@@ -1762,8 +1844,9 @@ function exportBackupFlow() {
       ];
       let blob = await buildZipBlob(entries, {
         onProgress: (done, total) => {
-          bar.style.width = `${Math.round((done / total) * 100)}%`;
-          status.textContent = `打包照片中… ${Math.max(0, done - 2)} / ${photos.length} 張`;
+          if (progress.cancelled) throw new Error('__cancelled__');
+          progressDone = Math.max(0, done - 2);
+          progress.update(progressDone, `打包照片與 PDF 中… ${progressDone} / ${photos.length} 項`);
         },
       });
       if (encrypted) {
@@ -1771,12 +1854,17 @@ function exportBackupFlow() {
         blob = await encryptBackupBlob(blob, password);
       }
       const filename = backupFilename(encrypted);
-      pc();
+      progress.finish('備份打包完成', `${filename}（${fmtBytes(blob.size)}）`);
       downloadBlob(filename, blob);
       toast(`備份完成：${filename}（${fmtBytes(blob.size)}）`);
     } catch (err) {
-      pc();
-      toast(`備份失敗：${err.message || err}`);
+      if (err.message === '__cancelled__') {
+        progress.finish('備份已取消', '沒有產生備份檔');
+        toast('備份已取消');
+      } else {
+        progress.finish('備份失敗', String(err.message || err));
+        toast(`備份失敗：${err.message || err}`);
+      }
     }
   };
 }
@@ -1832,13 +1920,13 @@ function restorePreviewModal(zip, manifest, backup, file) {
     <div class="kv"><span>備份時間</span><strong>${exportedAt}</strong></div>
     <div class="kv"><span>備份 App 版本</span><strong>v${esc(manifest.appVersion || backup.appVersion || '?')}</strong></div>
     <div class="kv"><span>學期</span><strong>${backup.semesters.length} 個（${esc(backup.semesters.map(s => s.name).join('、'))}）</strong></div>
-    <div class="kv"><span>照片</span><strong>${backup.photos.length} 張（約 ${fmtBytes(manifest.photoBytes || 0)}）</strong></div>
+    <div class="kv"><span>照片與 PDF 筆記</span><strong>${backup.photos.length} 項（PDF ${manifest.pdfCount ?? backup.photos.filter(m => m.type === 'pdf').length} 份，約 ${fmtBytes(manifest.photoBytes || 0)}）</strong></div>
     <label class="option-row"><input type="radio" name="restoreMode" value="merge" checked>
       <span style="display:block"><strong>合併還原（建議）</strong>
-      <span>同名學期合併、不同名新增；同內容照片自動跳過，星號與備註取聯集。本機現有資料保留。</span></span></label>
+      <span>同名學期合併、不同名新增；同內容照片與 PDF 自動跳過，星號與備註取聯集。本機現有資料保留。</span></span></label>
     <label class="option-row"><input type="radio" name="restoreMode" value="overwrite">
       <span style="display:block"><strong>覆蓋還原</strong>
-      <span>清空本機全部資料（目前 ${photos.length} 張照片、${state.semesters.length} 個學期）後，完全換成備份內容。無法復原。</span></span></label>
+      <span>清空本機全部資料（目前 ${photos.length} 項、${state.semesters.length} 個學期）後，完全換成備份內容。無法復原。</span></span></label>
     <div class="actions"><button class="btn" data-act="cancel">取消</button>
     <button class="btn primary" data-act="ok">開始還原</button></div>`);
   root.querySelector('[data-act=cancel]').onclick = close;
@@ -1846,8 +1934,8 @@ function restorePreviewModal(zip, manifest, backup, file) {
     const mode = root.querySelector('input[name=restoreMode]:checked').value;
     if (mode === 'overwrite') {
       const ok = await confirmModal('覆蓋還原',
-        `將刪除本機現有 <strong>${photos.length} 張照片</strong>與 ${state.semesters.length} 個學期的全部資料，
-         換成備份的 ${backup.photos.length} 張照片。<strong>無法復原</strong>，確定嗎？`, '確定覆蓋');
+        `將刪除本機現有 <strong>${photos.length} 項</strong>與 ${state.semesters.length} 個學期的全部資料，
+         換成備份的 ${backup.photos.length} 項。<strong>無法復原</strong>，確定嗎？`, '確定覆蓋');
       if (!ok) return;
     }
     close();
@@ -1856,9 +1944,8 @@ function restorePreviewModal(zip, manifest, backup, file) {
 }
 
 async function runRestore(zip, backup, mode) {
-  const { root, close } = openModal(`<h2>還原中…</h2>
-    <div class="progress"><i id="rsBar" style="width:0%"></i></div><p class="small" id="rsStatus"></p>`);
-  const bar = root.querySelector('#rsBar'), status = root.querySelector('#rsStatus');
+  const progress = startProgress({ title: '正在還原備份', total: backup.photos.length });
+  const status = { set textContent(v) { progress.update(0, v); } };
   let added = 0, skipped = 0, failed = 0, addedSemesters = [];
   try {
     let plan;
@@ -1876,10 +1963,12 @@ async function runRestore(zip, backup, mode) {
     }
     const total = plan.photoPlan.length;
     const newPhotos = [];
+    let restoreCancelled = false;
     for (let i = 0; i < total; i++) {
+      if (progress.cancelled) { restoreCancelled = true; break; }
       const item = plan.photoPlan[i];
-      bar.style.width = `${total ? Math.round(((i + 1) / total) * 100) : 100}%`;
-      status.textContent = `還原照片中… ${i + 1} / ${total}`;
+      progress.update(i, `還原項目中：${item.meta.title || item.meta.name || ''}`);
+      await yieldToUi();
       if (item.action === 'skip') {
         skipped++;
         const existing = photos.find(p => p.id === item.existingId);
@@ -1889,9 +1978,20 @@ async function runRestore(zip, backup, mode) {
       try {
         const blob = await zip.readBlob(item.meta.entry, item.meta.mime || 'image/jpeg');
         let thumbBlob = null;
-        try { thumbBlob = await resizeBlob(blob, 360, 0.8); } catch { thumbBlob = null; }
+        if (item.meta.type === 'pdf' && pdfModuleReady()) {
+          try {
+            const doc = await openPdfDocument(blob);
+            thumbBlob = await doc.renderPage(0, 360).catch(() => null);
+            doc.close();
+          } catch { thumbBlob = null; }
+        } else {
+          try { thumbBlob = await resizeBlob(blob, 360, 0.8); } catch { thumbBlob = null; }
+        }
         const photo = {
           id: item.photo.id, blob, thumbBlob,
+          type: item.meta.type === 'pdf' ? 'pdf' : 'photo',
+          title: item.meta.title || '', pageCount: item.meta.pageCount || 0,
+          mime: item.meta.mime || blob.type || '',
           name: item.meta.name || '', hash: item.meta.hash || null,
           size: blob.size, lastModified: item.meta.lastModified ?? item.meta.captureTime,
           importedAt: item.meta.importedAt ?? Date.now(),
@@ -1902,9 +2002,16 @@ async function runRestore(zip, backup, mode) {
           primarySubjectId: item.photo.primarySubjectId ?? null,
           manualOverride: !!item.meta.manualOverride,
           starred: !!item.meta.starred, note: item.meta.note || '',
+          annotations: item.meta.annotations || {},
         };
         newPhotos.push(photo);
       } catch { failed++; }
+    }
+    if (restoreCancelled && mode === 'overwrite') {
+      progress.finish('還原已取消', '尚未清除本機資料，全部保留');
+      toast('還原已取消，本機資料完整保留');
+      render();
+      return;
     }
     if (mode === 'overwrite') {
       await db.clearAllData();
@@ -1930,9 +2037,11 @@ async function runRestore(zip, backup, mode) {
     }
     loadSemesterMirrors();
     await saveState();
-    close();
-    const { root: r2, close: c2 } = openModal(`<h2>還原完成</h2>
-      <div class="kv"><span>新增照片</span><strong>${added} 張</strong></div>
+    progress.finish(restoreCancelled ? '還原已取消' : '還原完成',
+      `新增 ${added} 項、跳過重複 ${skipped} 項${restoreCancelled ? '，未處理的沒有還原' : ''}`);
+    const { root: r2, close: c2 } = openModal(`<h2>${restoreCancelled ? '還原已取消' : '還原完成'}</h2>
+      ${restoreCancelled ? '<p class="muted small">已還原的項目保留，未處理的沒有還原。</p>' : ''}
+      <div class="kv"><span>新增項目</span><strong>${added} 項</strong></div>
       <div class="kv"><span>跳過重複</span><strong>${skipped} 張</strong></div>
       ${addedSemesters.length ? `<div class="kv"><span>${mode === 'overwrite' ? '學期' : '新增學期'}</span><strong>${esc(addedSemesters.join('、'))}</strong></div>` : ''}
       ${failed ? `<div class="kv"><span>還原失敗</span><strong>${failed} 張</strong></div>
@@ -1941,7 +2050,7 @@ async function runRestore(zip, backup, mode) {
     r2.querySelector('[data-act=ok]').onclick = c2;
     navigate('home');
   } catch (err) {
-    close();
+    progress.finish('還原失敗', String(err.message || err));
     toast(`還原失敗：${err.message || err}`);
     render();
   }
@@ -2076,7 +2185,13 @@ async function oneClickImport() {
     // 逐張透過虛擬 URL 串流原圖，避免整批塞爆記憶體
     const files = [], mediaIds = [];
     let fetchFailed = 0;
-    for (const it of fresh) {
+    const fetchProgress = startProgress({ title: '正在處理您的照片', total: fresh.length });
+    let fetchCancelled = false;
+    for (let fi = 0; fi < fresh.length; fi++) {
+      const it = fresh[fi];
+      if (fetchProgress.cancelled) { fetchCancelled = true; break; }
+      fetchProgress.update(fi, `讀取相簿照片中：${it.name || ''}`);
+      await yieldToUi();
       try {
         const res = await fetch(`/__media__/${encodeURIComponent(it.id)}`);
         if (!res.ok) throw new Error(String(res.status));
@@ -2086,7 +2201,9 @@ async function oneClickImport() {
         mediaIds.push(String(it.id));
       } catch { fetchFailed++; }
     }
-    if (!files.length) return toast('照片讀取失敗，請確認權限後再試');
+    fetchProgress.finish(fetchCancelled ? '一鍵匯入已取消' : null,
+      fetchCancelled ? `已讀取 ${files.length} 張，未讀取的沒有匯入` : '');
+    if (!files.length) return toast(fetchCancelled ? '已取消匯入' : '照片讀取失敗，請確認權限後再試');
     await importPhotoFiles(files, { onlyClassTime: true, mediaIds, fetchFailed });
   };
   recompute();
@@ -2096,19 +2213,22 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
   const list = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if (!list.length) return toast('沒有可匯入的圖片');
   const onlyClass = onlyClassTime ?? !!state.settings.onlyClassTimeManual;
-  const { root, close } = openModal(`<h2>匯入照片中…</h2>
-    <div class="progress"><i id="impBar" style="width:0%"></i></div><p class="small" id="impStatus"></p>`);
-  const status = root.querySelector('#impStatus'), bar = root.querySelector('#impBar');
-  await ensurePhotoHashes((done, total) => { status.textContent = `比對既有照片中… ${done} / ${total}`; });
+  const progress = startProgress({ title: '正在處理您的照片', total: list.length });
+  await ensurePhotoHashes((done, total) => {
+    progress.update(0, `比對既有照片中… ${done} / ${total}`);
+  });
   const knownHashes = new Set(semPhotos().map(p => p.hash).filter(Boolean));
   const importedIds = new Set((state.importedMediaIds || []).map(String));
   const counts = new Map();
   let unclassified = 0, skippedDup = 0, skippedNonClass = 0, skippedOutOfRange = 0, imported = 0;
+  let cancelled = false, processed = 0;
   for (let i = 0; i < list.length; i++) {
+    if (progress.cancelled) { cancelled = true; break; }
     const file = list[i];
     const mediaId = mediaIds ? mediaIds[i] : null;
-    bar.style.width = `${Math.round(((i + 1) / list.length) * 100)}%`;
-    status.textContent = `${i + 1} / ${list.length}：${file.name}`;
+    processed = i + 1;
+    progress.update(i, `讀取分類中：${file.name}`);
+    await yieldToUi();
     if (mediaId != null && importedIds.has(String(mediaId))) { skippedDup++; continue; }
     let buffer;
     try { buffer = await file.arrayBuffer(); } catch { continue; }
@@ -2152,10 +2272,12 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
     else unclassified++;
   }
   if (mediaIds) { state.importedMediaIds = [...importedIds]; await saveState(); }
-  close();
+  progress.finish(cancelled ? '照片匯入已取消' : '照片處理完成',
+    `成功 ${imported} 張、跳過重複 ${skippedDup} 張${cancelled ? `、未處理 ${list.length - processed} 張` : ''}`);
   const rows = [...counts.entries()].map(([id, n]) =>
     `<div class="kv"><span>${esc(subjectById(id)?.name || '')}</span><strong>${n} 張</strong></div>`).join('');
-  const { root: r2, close: c2 } = openModal(`<h2>匯入完成</h2>
+  const { root: r2, close: c2 } = openModal(`<h2>${cancelled ? '匯入已取消' : '匯入完成'}</h2>
+    ${cancelled ? `<p class="muted small">已處理的 ${processed} 張結果保留，未處理的 ${list.length - processed} 張沒有匯入。</p>` : ''}
     ${rows || '<p class="muted">沒有照片命中課表時段。</p>'}
     <div class="kv"><span>未分類</span><strong>${unclassified} 張</strong></div>
     <div class="kv"><span>跳過重複</span><strong>${skippedDup} 張</strong></div>
@@ -2166,6 +2288,631 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
     <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
   r2.querySelector('[data-act=ok]').onclick = c2;
   render();
+}
+
+// ---------- PDF 筆記：引擎（APK 原生 PdfRenderer 離線 / 網頁版 PDF.js 首次下載快取） ----------
+const hasNativePdf = () => !!(window.AndroidBridge
+  && typeof AndroidBridge.pdfOpenBegin === 'function'
+  && typeof AndroidBridge.pdfRenderPage === 'function');
+let pdfJsPromise = null;
+function loadPdfJs() {
+  if (!pdfJsPromise) {
+    pdfJsPromise = import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.2.67/build/pdf.min.mjs')
+      .then(lib => {
+        lib.GlobalWorkerOptions.workerSrc =
+          'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.2.67/build/pdf.worker.min.mjs';
+        return lib;
+      })
+      .catch(err => { pdfJsPromise = null; throw err; });
+  }
+  return pdfJsPromise;
+}
+const PDF_MODULE_SIZE = '約 1.7 MB';
+const pdfModuleReady = () => hasNativePdf()
+  || (() => { try { return localStorage.getItem('cpo-pdf-module') === '1'; } catch { return false; } })();
+function markPdfModuleReady() { try { localStorage.setItem('cpo-pdf-module', '1'); } catch { /* ignore */ } }
+async function clearPdfModuleCache() {
+  pdfJsPromise = null;
+  try { localStorage.removeItem('cpo-pdf-module'); } catch { /* ignore */ }
+  try {
+    if ('caches' in window) {
+      for (const key of await caches.keys()) {
+        if (/pdfjs/i.test(key)) await caches.delete(key);
+      }
+    }
+  } catch { /* ignore */ }
+}
+const blobToBase64 = async blob => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+};
+const base64ToBlob = (b64, type) => {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+};
+/** 開啟 PDF，回傳 {pageCount, renderPage(i,width)->Promise<Blob jpeg>, close()}。失敗丟中文錯誤。 */
+async function openPdfDocument(blob) {
+  if (hasNativePdf()) {
+    const token = AndroidBridge.pdfOpenBegin();
+    try {
+      const CHUNK = 384 * 1024;
+      for (let off = 0; off < blob.size; off += CHUNK) {
+        const part = blob.slice(off, off + CHUNK);
+        if (!AndroidBridge.pdfOpenChunk(token, await blobToBase64(part))) {
+          throw new Error('PDF 傳入閱讀器失敗');
+        }
+      }
+      const info = JSON.parse(AndroidBridge.pdfOpenFinish(token));
+      if (info.error) throw new Error(info.error);
+      return {
+        pageCount: info.pageCount,
+        async renderPage(i, width) {
+          const b64 = AndroidBridge.pdfRenderPage(token, i, Math.round(width));
+          if (!b64) throw new Error('這一頁渲染失敗');
+          return base64ToBlob(b64, 'image/jpeg');
+        },
+        close() { try { AndroidBridge.pdfClose(token); } catch { /* 已關閉 */ } },
+      };
+    } catch (err) {
+      try { AndroidBridge.pdfClose(token); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+  let lib;
+  try { lib = await loadPdfJs(); markPdfModuleReady(); }
+  catch { throw new Error('PDF 閱讀引擎下載失敗，請確認網路後再試（第一次開啟 PDF 需要下載，之後快取離線可用）'); }
+  let doc;
+  try {
+    doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
+  } catch (err) {
+    if (err?.name === 'PasswordException') throw new Error('這份 PDF 有密碼保護，目前不支援，請先移除密碼再匯入');
+    throw new Error('PDF 無法開啟，檔案可能損壞或格式不支援');
+  }
+  return {
+    pageCount: doc.numPages,
+    async renderPage(i, width) {
+      const page = await doc.getPage(i + 1);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: width / base.width });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      return new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.88));
+    },
+    close() { doc.destroy().catch(() => {}); },
+  };
+}
+
+function openItem(id) {
+  const p = photos.find(x => x.id === id);
+  if (!p) return;
+  if (isPdfItem(p)) pdfViewer(p); else lightbox(id);
+}
+
+/** 匯入 PDF 筆記：檔案時間常是下載時間不可靠，預設手動選科目/日期/標題；
+ *  也可切換依檔案時間自動分類（時間可信時）。 */
+async function importPdfFiles(files) {
+  const all = [...files];
+  const list = all.filter(f => isPdfFile(f.name, f.type));
+  const rejected = all.length - list.length;
+  if (!list.length) {
+    return toast('目前只支援 PDF 筆記，Word／PowerPoint 請先轉成 PDF 再匯入');
+  }
+  const progress = startProgress({ title: '正在處理您的 PDF 筆記', total: list.length });
+  if (!hasNativePdf() && !pdfModuleReady()) {
+    progress.update(0, '未下載閱讀模組也能先匯入存檔分類，開啟時再下載');
+  }
+  await ensurePhotoHashes((done, total) => {
+    progress.update(0, `比對既有項目中… ${done} / ${total}`);
+  });
+  const knownHashes = new Set(semPhotos().map(p => p.hash).filter(Boolean));
+  const pending = [];
+  let skippedDup = 0;
+  const failed = [];
+  let pdfCancelled = false;
+  for (let i = 0; i < list.length; i++) {
+    if (progress.cancelled) { pdfCancelled = true; break; }
+    const file = list[i];
+    progress.update(i, `讀取中：${file.name}`);
+    await yieldToUi();
+    try {
+      const hash = await hashBuffer(await file.arrayBuffer(),
+        { name: file.name, size: file.size, lastModified: file.lastModified || Date.now() });
+      if (knownHashes.has(hash)) { skippedDup++; continue; }
+      knownHashes.add(hash);
+      if (!pdfModuleReady()) {
+        // 網頁版未下載 PDF 模組也能先匯入存檔分類，開啟閱讀時再下載
+        const head = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
+        if (!head.startsWith('%PDF-')) throw new Error('不是有效的 PDF 檔');
+        pending.push({ file, hash, pageCount: 0, thumbBlob: null });
+        continue;
+      }
+      const doc = await openPdfDocument(file);
+      let thumbBlob = null;
+      try { thumbBlob = await doc.renderPage(0, 360); } catch { thumbBlob = null; }
+      const pageCount = doc.pageCount;
+      doc.close();
+      pending.push({ file, hash, pageCount, thumbBlob });
+    } catch (err) {
+      failed.push(`${file.name}：${err.message || err}`);
+    }
+  }
+  progress.finish(pdfCancelled ? 'PDF 匯入已取消' : 'PDF 讀取完成',
+    pdfCancelled ? `已讀取 ${pending.length} 份，未處理的沒有匯入`
+      : `讀取 ${pending.length} 份，跳過重複 ${skippedDup} 份`);
+  if (!pending.length) {
+    return toast(failed.length ? `PDF 匯入失敗：${failed[0]}`
+      : `沒有新的 PDF（跳過重複 ${skippedDup} 份）`);
+  }
+  pdfImportConfirmModal(pending, { skippedDup, rejected, failed });
+}
+
+function subjectOptionsHtml(selectedId = '', includeUnclassified = true) {
+  return `${includeUnclassified ? `<option value="unclassified" ${!selectedId ? 'selected' : ''}>未分類</option>` : ''}
+    ${visibleSubjects().map(s => `<option value="${s.id}" ${selectedId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
+}
+
+function pdfImportConfirmModal(pending, { skippedDup = 0, rejected = 0, failed = [] } = {}) {
+  const today = localDateKey(new Date());
+  const rows = pending.map((it, i) => {
+    const auto = classify(new Date(it.file.lastModified || Date.now()));
+    const autoNames = auto.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類';
+    return `<div class="pdf-import-row" data-pdf-row="${i}">
+      ${it.thumbBlob ? `<img src="${URL.createObjectURL(it.thumbBlob)}" alt="">` : '<span class="pdf-thumb-ic" aria-hidden="true">PDF</span>'}
+      <div class="grow">
+        <div class="field"><label>標題</label>
+          <input class="pdf-title" value="${esc(pdfTitleFromName(it.file.name))}" aria-label="PDF 標題"></div>
+        <div class="muted small">${esc(it.file.name)} · ${it.pageCount ? `${it.pageCount} 頁` : '頁數開啟時顯示'} · ${fmtBytes(it.file.size)}
+          · 檔案時間 ${fmtDateTime(it.file.lastModified || Date.now())}（自動分類會進：${esc(autoNames)}）</div>
+        <div class="lb-fields">
+          <div class="field"><label>科目</label>
+            <select class="pdf-subject" aria-label="科目">${subjectOptionsHtml()}</select></div>
+          <div class="field"><label>第二科目（雙標籤，可不選）</label>
+            <select class="pdf-subject2" aria-label="第二科目"><option value="">不選</option>
+            ${visibleSubjects().map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>日期</label>
+            <input type="date" class="pdf-date" value="${today}" aria-label="筆記日期"></div>
+        </div>
+      </div></div>`;
+  }).join('');
+  const { root, close } = openModal(`<h2>匯入 PDF 筆記（${pending.length} 份）</h2>
+    <p class="muted small">PDF 的檔案時間常是下載時間，不一定是上課時間，所以預設由你選科目與日期；
+    若檔案時間可信，可切換自動分類。匯入到目前學期「${esc(currentSemester().name)}」，與照片混排。</p>
+    ${skippedDup ? `<p class="muted small">已跳過重複 ${skippedDup} 份（內容相同）。</p>` : ''}
+    ${rejected ? `<p class="muted small">略過 ${rejected} 個非 PDF 檔案（目前只支援 PDF，Word／PowerPoint 請先轉 PDF）。</p>` : ''}
+    ${failed.length ? `<p class="muted small">讀取失敗：${failed.map(esc).join('；')}</p>` : ''}
+    <label class="option-row"><input type="radio" name="pdfMode" value="manual" checked>
+      <span style="display:block"><strong>手動選科目與日期（建議）</strong>
+      <span>逐份設定標題、科目（可雙科目）與日期。</span></span></label>
+    <label class="option-row"><input type="radio" name="pdfMode" value="auto">
+      <span style="display:block"><strong>依檔案時間自動分類</strong>
+      <span>用檔案時間比對課表，日期也用檔案時間。下載的講義時間通常不可信，慎用。</span></span></label>
+    <div class="row" id="pdfBatchRow">
+      <select id="pdfBatchSubject" aria-label="整批科目">${subjectOptionsHtml()}</select>
+      <input type="date" id="pdfBatchDate" value="${today}" aria-label="整批日期">
+      <button class="btn small" id="pdfBatchApply">整批套用科目與日期</button>
+    </div>
+    <div class="pdf-import-list">${rows}</div>
+    <div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">匯入 ${pending.length} 份 PDF</button></div>`, { wide: true });
+  const syncMode = () => {
+    const manual = root.querySelector('input[name=pdfMode]:checked').value === 'manual';
+    root.querySelector('#pdfBatchRow').style.display = manual ? '' : 'none';
+    root.querySelectorAll('.pdf-subject,.pdf-subject2,.pdf-date').forEach(el => { el.disabled = !manual; });
+  };
+  root.querySelectorAll('input[name=pdfMode]').forEach(r => r.onchange = syncMode);
+  root.querySelector('#pdfBatchApply').onclick = () => {
+    const subject = root.querySelector('#pdfBatchSubject').value;
+    const date = root.querySelector('#pdfBatchDate').value;
+    root.querySelectorAll('.pdf-subject').forEach(el => { el.value = subject; });
+    if (date) root.querySelectorAll('.pdf-date').forEach(el => { el.value = date; });
+    toast('已整批套用，可再逐份微調');
+  };
+  root.querySelector('[data-act=cancel]').onclick = close;
+  root.querySelector('[data-act=ok]').onclick = async () => {
+    const manual = root.querySelector('input[name=pdfMode]:checked').value === 'manual';
+    const rowEls = [...root.querySelectorAll('[data-pdf-row]')];
+    close();
+    let imported = 0;
+    const counts = new Map();
+    for (let i = 0; i < pending.length; i++) {
+      const it = pending[i], row = rowEls[i];
+      let subjectIds, primarySubjectId, captureTime, source;
+      if (manual) {
+        const s1 = row.querySelector('.pdf-subject').value;
+        const s2 = row.querySelector('.pdf-subject2').value;
+        subjectIds = [...new Set([s1, s2].filter(v => v && v !== 'unclassified'))];
+        primarySubjectId = subjectIds[0] ?? null;
+        const dateStr = row.querySelector('.pdf-date').value || today;
+        captureTime = new Date(`${dateStr}T12:00:00`).getTime();
+        source = 'pdf';
+      } else {
+        const when = new Date(it.file.lastModified || Date.now());
+        const r = classify(when);
+        subjectIds = r.subjectIds; primarySubjectId = r.primarySubjectId;
+        captureTime = when.getTime(); source = 'file';
+      }
+      const item = {
+        id: uid(), type: 'pdf',
+        title: row.querySelector('.pdf-title').value.trim() || pdfTitleFromName(it.file.name),
+        pageCount: it.pageCount, mime: 'application/pdf',
+        blob: it.file, thumbBlob: it.thumbBlob,
+        name: it.file.name, hash: it.hash,
+        size: it.file.size, lastModified: it.file.lastModified || captureTime,
+        importedAt: Date.now(), mediaId: null,
+        semesterId: state.currentSemesterId,
+        captureTime, source, subjectIds, primarySubjectId,
+        manualOverride: manual, starred: false, note: '',
+      };
+      try {
+        await db.photoPut(item); photos.push(item); imported++;
+        for (const id of subjectIds) counts.set(id, (counts.get(id) || 0) + 1);
+      } catch { toast('儲存空間不足，這份 PDF 存不進去'); }
+    }
+    const summary = [...counts.entries()]
+      .map(([id, n]) => `${subjectById(id)?.name || ''} ${n} 份`).join('、');
+    toast(`已匯入 ${imported} 份 PDF 筆記${summary ? `（${summary}）` : ''}`);
+    render();
+  };
+}
+
+/** PDF 閱讀器＋註記：翻頁、縮放（按鈕/捏合/點兩下）、畫筆/螢光筆/橡皮擦、
+ *  復原/重做、顏色粗細、逐頁向量註記自動儲存（相對座標，不改原始 PDF）。 */
+async function pdfViewer(p) {
+  const names = p.subjectIds.map(x => subjectById(x)?.name).filter(Boolean).join('／') || '未分類';
+  if (!p.annotations || typeof p.annotations !== 'object') p.annotations = {};
+  const { root, close } = openModal(`<h2>${esc(p.title || pdfTitleFromName(p.name))} ${p.starred ? '★' : ''}</h2>
+    <div class="pdf-viewer">
+      <div class="pdf-toolbar" role="toolbar" aria-label="註記工具">
+        <button class="btn small tool active" data-tool="hand" title="移動/縮放">✋ 移動</button>
+        <button class="btn small tool" data-tool="pen" title="畫筆">✏️ 畫筆</button>
+        <button class="btn small tool" data-tool="highlighter" title="螢光筆">🖍️ 螢光</button>
+        <button class="btn small tool" data-tool="eraser" title="橡皮擦">🧽 橡皮</button>
+        <span class="pdf-colors" role="group" aria-label="顏色">
+          ${['#dc2626', '#2563eb', '#111827', '#059669', '#f59e0b'].map((c, i) =>
+            `<button class="color-dot${i === 0 ? ' active' : ''}" data-color="${c}" style="background:${c}" aria-label="顏色 ${c}"></button>`).join('')}
+        </span>
+        <label class="muted small">粗細 <input type="range" id="pdfStrokeWidth" min="1" max="10" value="3" aria-label="筆畫粗細"></label>
+        <button class="btn small" id="pdfUndo" disabled>↩ 復原</button>
+        <button class="btn small" id="pdfRedo" disabled>↪ 重做</button>
+        <button class="btn small danger-outline" id="pdfClearPage">清除本頁註記</button>
+      </div>
+      <div class="lightbox-imgwrap pdf-pagewrap" id="pdfWrap">
+        <div class="pdf-stage" id="pdfStage">
+          <img id="pdfPageImg" alt="PDF 頁面" draggable="false">
+          <canvas id="pdfAnnotCanvas"></canvas>
+        </div>
+        <div class="pdf-loading" id="pdfLoading">開啟 PDF 中…</div>
+        <div class="zoombar" role="group" aria-label="縮放">
+          <button id="pdfZoomOut" aria-label="縮小">−</button><span id="pdfZoomLabel">100%</span><button id="pdfZoomIn" aria-label="放大">＋</button>
+        </div>
+      </div>
+      <div class="row pdf-pager">
+        <button class="btn small" id="pdfPrev">← 上一頁</button>
+        <span class="badge" id="pdfPageLabel">– / ${p.pageCount || '–'}</span>
+        <button class="btn small" id="pdfNext">下一頁 →</button>
+        <div class="spacer"></div>
+        <span class="badge">${esc(names)}</span>
+        <span class="badge">${fmtDate(p.captureTime)}</span>
+        <span class="badge">PDF 筆記</span>
+        ${p.manualOverride ? '<span class="badge">手動歸屬</span>' : ''}
+      </div>
+      <p class="zoom-hint">選畫筆後直接在頁面上寫字、畫圖、算公式，逐頁自動儲存；雙指捏合放大，放大後書寫座標自動對應。
+      註記是向量筆畫，存在本機且包含在完整備份裡，不改原始 PDF 檔。</p>
+      <div id="pdfModulePrompt"></div>
+    </div>
+    <div class="field"><label>標題</label>
+      <input id="pdfTitleInput" value="${esc(p.title || pdfTitleFromName(p.name))}"></div>
+    <div class="field"><label>考前複習備註</label>
+      <textarea id="pdfNote" rows="2" placeholder="例如：第 3 頁公式期末會考">${esc(p.note || '')}</textarea></div>
+    <div class="lb-fields">
+      <div class="field"><label>改歸屬科目</label>
+        <select id="pdfSubject">${subjectOptionsHtml(p.primarySubjectId || '')}</select></div>
+      <div class="field"><label>日期</label>
+        <input type="date" id="pdfDate" value="${localDateKey(new Date(p.captureTime))}"></div>
+    </div>
+    <div class="actions">
+      <button class="btn danger" data-act="delete">刪除 App 內副本</button>
+      <button class="btn" data-act="star">${p.starred ? '取消星號' : '標記重點'}</button>
+      <button class="btn" data-act="cancel">關閉</button>
+      <button class="btn primary" data-act="save">儲存</button>
+    </div>`, { wide: true });
+
+  const img = root.querySelector('#pdfPageImg');
+  const wrap = root.querySelector('#pdfWrap');
+  const stage = root.querySelector('#pdfStage');
+  const canvas = root.querySelector('#pdfAnnotCanvas');
+  const ctx = canvas.getContext('2d');
+  const loading = root.querySelector('#pdfLoading');
+  const pageLabel = root.querySelector('#pdfPageLabel');
+  let doc = null, page = 0, pageCount = p.pageCount || 0, renderSeq = 0;
+  let zoom = 1, tx = 0, ty = 0, pageUrl = null;
+  let tool = 'hand', color = '#dc2626';
+  const undoStack = [], redoStack = [];
+  const pageStrokes = () => p.annotations[String(page)] || [];
+  const syncUndoButtons = () => {
+    root.querySelector('#pdfUndo').disabled = !undoStack.length;
+    root.querySelector('#pdfRedo').disabled = !redoStack.length;
+  };
+  let saveTimer = null;
+  const persistAnnotations = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { db.photoPut(p).catch(() => {}); }, 250);
+  };
+  const drawStroke = (stroke, w, h) => {
+    if (!stroke.points?.length) return;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    if (stroke.tool === 'eraser') {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.strokeStyle = 'rgba(0,0,0,1)';
+      ctx.lineWidth = Math.max(6, stroke.width * w * 4);
+    } else if (stroke.tool === 'highlighter') {
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.38;
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = Math.max(8, stroke.width * w * 5);
+    } else {
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = Math.max(1.2, stroke.width * w);
+    }
+    ctx.beginPath();
+    stroke.points.forEach(([x, y], i) => {
+      if (i === 0) ctx.moveTo(x * w, y * h); else ctx.lineTo(x * w, y * h);
+    });
+    if (stroke.points.length === 1) {
+      const [x, y] = stroke.points[0];
+      ctx.lineTo(x * w + 0.1, y * h + 0.1);
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
+  const redrawAnnotations = () => {
+    const w = canvas.width, h = canvas.height;
+    if (!w || !h) return;
+    ctx.clearRect(0, 0, w, h);
+    for (const stroke of pageStrokes()) drawStroke(stroke, w, h);
+  };
+  const fitCanvasToImage = () => {
+    // canvas 內部解析度跟顯示尺寸走（上限 1600 寬），CSS 尺寸與圖片完全重疊
+    const displayW = img.clientWidth, displayH = img.clientHeight;
+    if (!displayW || !displayH) return;
+    const scale = Math.min(2, 1600 / displayW);
+    canvas.width = Math.round(displayW * scale);
+    canvas.height = Math.round(displayH * scale);
+    canvas.style.width = `${displayW}px`;
+    canvas.style.height = `${displayH}px`;
+    stage.style.width = `${displayW}px`;
+    stage.style.height = `${displayH}px`;
+    redrawAnnotations();
+  };
+  img.addEventListener('load', fitCanvasToImage);
+  const applyZoom = () => {
+    zoom = Math.min(4, Math.max(1, zoom));
+    if (zoom === 1) { tx = 0; ty = 0; }
+    const maxX = Math.max(0, (stage.clientWidth * zoom - wrap.clientWidth) / 2);
+    const maxY = Math.max(0, (stage.clientHeight * zoom - wrap.clientHeight) / 2);
+    tx = Math.min(maxX, Math.max(-maxX, tx));
+    ty = Math.min(maxY, Math.max(-maxY, ty));
+    stage.style.transform = `translate(${tx}px, ${ty}px) scale(${zoom})`;
+    root.querySelector('#pdfZoomLabel').textContent = `${Math.round(zoom * 100)}%`;
+  };
+  const renderPage = async () => {
+    if (!doc) return;
+    const seq = ++renderSeq;
+    loading.hidden = false; loading.textContent = '渲染頁面中…';
+    try {
+      const width = Math.min(1800, Math.max(900, wrap.clientWidth * 2));
+      const blob = await doc.renderPage(page, width);
+      if (seq !== renderSeq) return;
+      if (pageUrl) URL.revokeObjectURL(pageUrl);
+      pageUrl = URL.createObjectURL(blob);
+      img.src = pageUrl;
+      pageLabel.textContent = `${page + 1} / ${pageCount}`;
+      root.querySelector('#pdfPrev').disabled = page <= 0;
+      root.querySelector('#pdfNext').disabled = page >= pageCount - 1;
+      zoom = 1; applyZoom();
+      if (img.complete) fitCanvasToImage();
+    } catch (err) {
+      if (seq === renderSeq) loading.textContent = `這一頁開啟失敗：${err.message || err}`;
+      return;
+    }
+    loading.hidden = true;
+  };
+  root.querySelector('#pdfPrev').onclick = () => { if (page > 0) { page--; renderPage(); } };
+  root.querySelector('#pdfNext').onclick = () => { if (page < pageCount - 1) { page++; renderPage(); } };
+  root.querySelector('#pdfZoomIn').onclick = e => { e.stopPropagation(); zoom *= 1.5; applyZoom(); };
+  root.querySelector('#pdfZoomOut').onclick = e => { e.stopPropagation(); zoom /= 1.5; applyZoom(); };
+  root.querySelectorAll('[data-tool]').forEach(btn => btn.onclick = () => {
+    tool = btn.dataset.tool;
+    root.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b === btn));
+    canvas.style.touchAction = tool === 'hand' ? 'none' : 'none';
+    wrap.style.cursor = tool === 'hand' ? 'grab' : 'crosshair';
+  });
+  root.querySelectorAll('[data-color]').forEach(btn => btn.onclick = () => {
+    color = btn.dataset.color;
+    root.querySelectorAll('[data-color]').forEach(b => b.classList.toggle('active', b === btn));
+    if (tool === 'hand' || tool === 'eraser') {
+      root.querySelector('[data-tool=pen]').click();
+    }
+  });
+  root.querySelector('#pdfUndo').onclick = () => {
+    const last = undoStack.pop();
+    if (!last) return;
+    const strokes = pageStrokes();
+    const idx = strokes.lastIndexOf(last.stroke);
+    if (last.page === page && idx >= 0) strokes.splice(idx, 1);
+    else if (p.annotations[String(last.page)]) {
+      const arr = p.annotations[String(last.page)];
+      const i2 = arr.lastIndexOf(last.stroke);
+      if (i2 >= 0) arr.splice(i2, 1);
+    }
+    redoStack.push(last);
+    redrawAnnotations(); persistAnnotations(); syncUndoButtons();
+  };
+  root.querySelector('#pdfRedo').onclick = () => {
+    const item = redoStack.pop();
+    if (!item) return;
+    if (!p.annotations[String(item.page)]) p.annotations[String(item.page)] = [];
+    p.annotations[String(item.page)].push(item.stroke);
+    undoStack.push(item);
+    redrawAnnotations(); persistAnnotations(); syncUndoButtons();
+  };
+  root.querySelector('#pdfClearPage').onclick = async () => {
+    if (!pageStrokes().length) return toast('本頁還沒有註記');
+    if (!await confirmModal('清除本頁註記', `確定清除第 ${page + 1} 頁的全部註記？原始 PDF 不受影響。`, '清除')) return;
+    p.annotations[String(page)] = [];
+    redrawAnnotations(); persistAnnotations();
+    toast('本頁註記已清除');
+  };
+
+  // 指標：雙指=縮放/平移；單指依工具書寫或平移。座標換算到頁面相對座標，縮放不錯位。
+  const pointers = new Map();
+  let pinchDist = 0, lastTap = 0, moved = 0, currentStroke = null;
+  const toPagePoint = e => {
+    const rect = canvas.getBoundingClientRect();
+    return [
+      Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    ];
+  };
+  wrap.addEventListener('pointerdown', e => {
+    if (e.target.closest('.zoombar')) return;
+    wrap.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved = 0;
+    if (pointers.size === 2) {
+      currentStroke = null; // 雙指改縮放，放棄未完成筆畫
+      redrawAnnotations();
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    } else if (pointers.size === 1 && tool !== 'hand' && doc) {
+      const widthInput = Number(root.querySelector('#pdfStrokeWidth').value) || 3;
+      currentStroke = {
+        tool, color,
+        width: widthInput / 1000, // 相對頁寬
+        points: [toPagePoint(e)],
+      };
+      drawStroke(currentStroke, canvas.width, canvas.height);
+    }
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist > 0) zoom *= dist / pinchDist;
+      pinchDist = dist; tx += dx / 2; ty += dy / 2;
+      applyZoom();
+    } else if (pointers.size === 1 && currentStroke) {
+      const pt = toPagePoint(e);
+      const last = currentStroke.points[currentStroke.points.length - 1];
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 0.0015) {
+        currentStroke.points.push(pt);
+        redrawAnnotations();
+        drawStroke(currentStroke, canvas.width, canvas.height);
+      }
+    } else if (pointers.size === 1 && zoom > 1) {
+      tx += dx; ty += dy; applyZoom();
+    }
+  });
+  const endPointer = e => {
+    const wasTap = pointers.size === 1 && moved < 8 && tool === 'hand';
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchDist = 0;
+    if (currentStroke && pointers.size === 0) {
+      if (!p.annotations[String(page)]) p.annotations[String(page)] = [];
+      p.annotations[String(page)].push(currentStroke);
+      undoStack.push({ page, stroke: currentStroke });
+      redoStack.length = 0;
+      currentStroke = null;
+      redrawAnnotations(); persistAnnotations(); syncUndoButtons();
+    }
+    if (wasTap && e.type === 'pointerup') {
+      const now = Date.now();
+      if (now - lastTap < 320) { zoom = zoom > 1 ? 1 : 2.5; applyZoom(); lastTap = 0; }
+      else lastTap = now;
+    }
+  };
+  wrap.addEventListener('pointerup', endPointer);
+  wrap.addEventListener('pointercancel', endPointer);
+
+  const cleanup = () => {
+    clearTimeout(saveTimer);
+    db.photoPut(p).catch(() => {});
+    if (doc) doc.close();
+    if (pageUrl) URL.revokeObjectURL(pageUrl);
+  };
+  const closeAll = () => { cleanup(); close(); render(); };
+  root.querySelector('[data-act=cancel]').onclick = closeAll;
+  root.querySelector('[data-act=star]').onclick = async () => {
+    p.starred = !p.starred; await db.photoPut(p); closeAll();
+    toast(p.starred ? '已標記重點' : '已取消星號'); render();
+  };
+  root.querySelector('[data-act=delete]').onclick = async () => {
+    if (!await confirmModal('刪除 PDF 筆記', '只刪除 App 內的副本（含註記），不影響你原本的 PDF 檔。確定嗎？', '刪除')) return;
+    await deletePhoto(p.id); closeAll(); toast('已刪除'); render();
+  };
+  root.querySelector('[data-act=save]').onclick = async () => {
+    p.title = root.querySelector('#pdfTitleInput').value.trim() || pdfTitleFromName(p.name);
+    p.note = root.querySelector('#pdfNote').value.trim();
+    const target = root.querySelector('#pdfSubject').value;
+    const currentPrimary = p.primarySubjectId || 'unclassified';
+    if (target !== currentPrimary) {
+      p.subjectIds = target === 'unclassified' ? [] : [target];
+      p.primarySubjectId = target === 'unclassified' ? null : target;
+      p.manualOverride = true;
+    }
+    const dateStr = root.querySelector('#pdfDate').value;
+    if (dateStr) {
+      const t = new Date(`${dateStr}T12:00:00`).getTime();
+      if (Number.isFinite(t)) p.captureTime = t;
+    }
+    await db.photoPut(p); closeAll(); toast('已儲存'); render();
+  };
+
+  const startReading = async () => {
+    loading.hidden = false;
+    loading.textContent = hasNativePdf() ? '開啟 PDF 中…' : '下載 PDF 閱讀模組中…';
+    try {
+      doc = await openPdfDocument(p.blob);
+      pageCount = doc.pageCount;
+      if (p.pageCount !== pageCount) { p.pageCount = pageCount; db.photoPut(p).catch(() => {}); }
+      if (!p.thumbBlob) {
+        try { p.thumbBlob = await doc.renderPage(0, 360); await db.photoPut(p); } catch { /* 縮圖失敗不擋閱讀 */ }
+      }
+      root.querySelector('#pdfModulePrompt').innerHTML = '';
+      await renderPage();
+    } catch (err) {
+      loading.textContent = `PDF 開啟失敗：${err.message || err}`;
+    }
+  };
+  if (pdfModuleReady()) {
+    startReading();
+  } else {
+    loading.hidden = true;
+    root.querySelector('#pdfModulePrompt').innerHTML = `
+      <div class="panel" style="margin-top:.8rem">
+        <strong>PDF 閱讀模組（選填下載）</strong>
+        <p class="muted small">網頁版開啟 PDF 需要下載閱讀模組（${PDF_MODULE_SIZE}），下載後快取、之後離線可用，
+        可在設定清除釋放空間。PDF 與註記只存在本機，不上傳。
+        Android 版用系統內建渲染，不需下載。</p>
+        <button class="btn primary" id="pdfDownloadModuleBtn">下載模組並開啟（${PDF_MODULE_SIZE}）</button>
+      </div>`;
+    root.querySelector('#pdfDownloadModuleBtn').onclick = startReading;
+  }
 }
 
 // ---------- 燈箱 ----------
@@ -2407,6 +3154,7 @@ async function init() {
 }
 $('#importPhotosBtn').onclick = () => $('#photoInput').click();
 $('#photoInput').onchange = e => { importPhotoFiles(e.target.files); e.target.value = ''; };
+$('#pdfInput').onchange = e => { importPdfFiles(e.target.files); e.target.value = ''; };
 $('#scheduleImageInput').onchange = e => { if (e.target.files[0]) handleScheduleImage(e.target.files[0]); e.target.value = ''; };
 $('#scheduleFileInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
 $('#configInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
@@ -2428,6 +3176,13 @@ window.addEventListener('dragleave', e => {
 window.addEventListener('dragend', hideDropHint);
 window.addEventListener('drop', e => {
   e.preventDefault(); hideDropHint();
-  if (e.dataTransfer?.files?.length) importPhotoFiles(e.dataTransfer.files);
+  const dropped = [...(e.dataTransfer?.files || [])];
+  const pdfs = dropped.filter(f => isPdfFile(f.name, f.type));
+  const images = dropped.filter(f => !isPdfFile(f.name, f.type));
+  if (images.length) importPhotoFiles(images);
+  if (pdfs.length) importPdfFiles(pdfs);
+  if (dropped.length && !images.length && !pdfs.length) {
+    toast('目前只支援照片與 PDF 筆記，Word／PowerPoint 請先轉成 PDF');
+  }
 });
 init();

@@ -34,7 +34,7 @@
 <div id="memoryNotice" class="banner warn" hidden>
   此瀏覽器環境無法使用本機資料庫（IndexedDB），目前為<strong>記憶體暫存模式</strong>：重新整理後資料會消失。請改用一般瀏覽器分頁開啟。
 </div>
-<div id="dropHint" class="drop-hint" hidden>放開滑鼠，匯入這些照片</div>
+<div id="dropHint" class="drop-hint" hidden>放開滑鼠，匯入照片或 PDF 筆記</div>
 
 <main id="view" tabindex="-1"></main>
 
@@ -46,10 +46,19 @@
   <button data-nav="settings"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>設定</button>
 </nav>
 
+<div id="progressBanner" class="progress-banner" hidden role="status" aria-live="polite">
+  <div class="progress-banner-main">
+    <strong id="progressTitle">正在處理…</strong>
+    <span id="progressText" class="muted small"></span>
+    <div class="progress"><i id="progressBar" style="width:0%"></i></div>
+  </div>
+  <button class="btn small" id="progressCancelBtn">取消</button>
+</div>
 <div id="modalRoot"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <input type="file" id="photoInput" accept="image/*" multiple hidden>
+<input type="file" id="pdfInput" accept="application/pdf,.pdf" multiple hidden>
 <input type="file" id="scheduleImageInput" accept="image/*" hidden>
 <input type="file" id="scheduleFileInput" accept=".csv,.json,text/csv,application/json" hidden>
 <input type="file" id="configInput" accept=".json,application/json" hidden>
