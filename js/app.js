@@ -1,17 +1,20 @@
 import {
   WEEKDAY_NAMES, DEFAULT_PERIODS, classifyPhoto, shouldReclassify,
   scheduleToCsv, parseScheduleCsv, buildConfigExport, parseConfigImport,
+  resolveAliasName, validateAlias,
   computeStreak, localDateKey, parseExifDateTimeOriginal, weekdayOf, timeToMinutes,
 } from './core.js';
 import * as db from './db.js';
-import { recognizeImage, mapWordsToCells, clearOcrCache } from './ocr.js';
+import {
+  createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache,
+} from './ocr.js';
 
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
 
 let state = {
-  subjects: [], slots: [], checkins: [],
+  subjects: [], slots: [], checkins: [], aliases: {},
   settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '' },
 };
 let photos = []; // {id, blob, thumbBlob, captureTime(ms), source, subjectIds, primarySubjectId, manualOverride, starred, note, name}
@@ -26,6 +29,17 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const subjectById = id => state.subjects.find(s => s.id === id);
 const subjectsMap = () => Object.fromEntries(state.subjects.map(s => [s.id, s]));
+const isAliasSource = name => !!(state.aliases && state.aliases[name]);
+/** 可見科目：別名來源科目已合併進目標，不再顯示獨立資料夾 */
+const visibleSubjects = () => state.subjects.filter(s => !isAliasSource(s.name));
+/** 分類時把別名來源科目 id 解析到目標科目 id（目標不存在時保留原 id） */
+const resolveSubjectId = id => {
+  const s = subjectById(id);
+  if (!s || !isAliasSource(s.name)) return id;
+  const target = state.subjects.find(x => x.name === resolveAliasName(s.name, state.aliases));
+  return target ? target.id : id;
+};
+const classify = (date) => classifyPhoto(date, state.slots, state.settings.buffer, resolveSubjectId);
 const ICONS = {
   calendar: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   camera: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/></svg>',
@@ -58,9 +72,9 @@ function fmtDate(ms) {
 }
 
 // ---------- Modal ----------
-function openModal(html, { wide = false } = {}) {
+function openModal(html, { wide = false, cls = '' } = {}) {
   const root = $('#modalRoot');
-  root.innerHTML = `<div class="modal-back"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
+  root.innerHTML = `<div class="modal-back"><div class="modal${wide ? ' wide' : ''}${cls ? ' ' + cls : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const back = root.firstElementChild;
   const close = () => { root.innerHTML = ''; };
   back.addEventListener('click', e => { if (e.target === back) close(); });
@@ -113,7 +127,7 @@ function homeHtml() {
   const archived = photos.filter(p => p.subjectIds.length).length;
   const unclassified = photos.length - archived;
   const q = ui.search.trim();
-  const subjects = state.subjects.filter(s => !q || s.name.includes(q) || (s.note || '').includes(q));
+  const subjects = visibleSubjects().filter(s => !q || s.name.includes(q) || (s.note || '').includes(q));
   const cards = subjects.map(s => {
     const list = photosOfSubject(s.id);
     const latest = [...list].sort((a, b) => b.captureTime - a.captureTime)[0];
@@ -131,7 +145,7 @@ function homeHtml() {
   <div class="page-head"><h1>我的課堂照片</h1>
   <p>拍照後匯入，依課表自動歸檔。照片只存在這台裝置，不上傳。</p></div>
   <div class="stats">
-    <div class="stat"><b>${state.subjects.length}</b><span>科目資料夾</span></div>
+    <div class="stat"><b>${visibleSubjects().length}</b><span>科目資料夾</span></div>
     <div class="stat"><b>${archived}</b><span>已歸檔照片</span></div>
     <div class="stat"><b>${unclassified}</b><span>未分類照片</span></div>
   </div>
@@ -170,7 +184,7 @@ async function reclassifyUnclassified() {
   let moved = 0;
   for (const p of photos) {
     if (!shouldReclassify(p)) continue;
-    const r = classifyPhoto(new Date(p.captureTime), state.slots, state.settings.buffer);
+    const r = classify(new Date(p.captureTime));
     if (r.subjectIds.length) {
       p.subjectIds = r.subjectIds; p.primarySubjectId = r.primarySubjectId;
       await db.photoPut(p); moved++;
@@ -221,7 +235,7 @@ function subjectHtml() {
   ${ui.batch ? `<div class="panel row"><strong>已選 ${ui.selected.size} 張</strong>
     <select id="batchMoveTarget" aria-label="移動到科目">
       <option value="">移動到…</option><option value="unclassified">未分類</option>
-      ${state.subjects.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}
+      ${visibleSubjects().map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}
     </select>
     <button class="btn small" id="batchMoveBtn">移動</button>
     <button class="btn small danger" id="batchDeleteBtn">刪除 App 內副本</button></div>` : ''}
@@ -315,7 +329,11 @@ function timetableHtml() {
   const overviewRows = DEFAULT_PERIODS.map(p => {
     const cells = [1, 2, 3, 4, 5, 6].map(day => {
       const slot = state.slots.find(s => s.weekday === day && s.start === p.start);
-      const names = slot ? slot.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') : '';
+      const names = slot ? slot.subjectIds.map((id, i) => {
+        const name = subjectById(id)?.name || '';
+        const srcName = slot.sourceNames?.[i];
+        return srcName && srcName !== name ? `${srcName}→${name}` : name;
+      }).filter(Boolean).join('／') : '';
       return `<td data-cell="${day}-${p.period}" title="點一下編輯">${esc(names)}</td>`;
     }).join('');
     return `<tr><th>第${p.period}節<span class="period-time">${p.start}</span></th>${cells}</tr>`;
@@ -334,7 +352,12 @@ function timetableHtml() {
     `<button data-weekday="${i + 1}" class="${wd === i + 1 ? 'active' : ''}" role="tab">${n}</button>`).join('')}</div>
   ${daySlots.length ? daySlots.map(s => `<div class="slotrow">
       <strong class="time">${s.start}–${s.end}</strong>
-      ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.name || '')}${id === s.primarySubjectId && s.subjectIds.length > 1 ? '（主要）' : ''}</span>`).join('')}
+      ${s.subjectIds.map((id, i) => {
+        const name = subjectById(id)?.name || '';
+        const srcName = s.sourceNames?.[i];
+        const label = srcName && srcName !== name ? `${srcName}→${name}` : name;
+        return `<span class="badge">${esc(label)}${id === s.primarySubjectId && s.subjectIds.length > 1 ? '（主要）' : ''}</span>`;
+      }).join('')}
       <div class="spacer"></div>
       <button class="btn small" data-edit-slot="${s.id}">編輯</button>
       <button class="btn small ghost" data-del-slot="${s.id}">刪除</button></div>`).join('')
@@ -372,8 +395,9 @@ function bindTimetable() {
 function slotModal(slot, weekday = 1, period = null) {
   if (!state.subjects.length) return toast('先新增或匯入科目，才能排課');
   const cur = slot || { weekday, start: period?.start || '08:00', end: period?.end || '08:50', subjectIds: [], primarySubjectId: null };
-  const opts = sel => `<option value="">（無）</option>` + state.subjects.map(s =>
-    `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const opts = sel => `<option value="">（無）</option>` + state.subjects
+    .filter(s => !isAliasSource(s.name) || s.id === sel)
+    .map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}${isAliasSource(s.name) ? `（歸入${esc(resolveAliasName(s.name, state.aliases))}）` : ''}</option>`).join('');
   const { root, close } = openModal(`<h2>${slot ? '編輯' : '新增'}上課時段</h2>
     <div class="field"><label>星期</label><select id="slotWeekday">
       ${WEEKDAY_NAMES.map((n, i) => `<option value="${i + 1}" ${cur.weekday === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -414,6 +438,20 @@ function settingsHtml() {
       <button class="btn" id="setExportCsv">匯出課表 CSV</button>
       <button class="btn" id="setDemo">載入體驗範例（示範課表＋4 張模擬筆記）</button>
     </div></div>
+  <div class="panel"><h2 style="margin-top:0">科目別名／合併</h2>
+    <p class="muted small">課表上的科目名和實際上課科目不同時（例如課輔課其實是某科），
+    把它設定歸入目標科目：之後匯入課表與照片都會自動進目標科目資料夾，不再建立獨立資料夾。
+    設定當下，來源科目已有的照片與課表時段也會一併合併過去（包含手動移動過的照片）。</p>
+    <div id="aliasList">${aliasListHtml()}</div>
+    <div class="alias-add">
+      <input id="aliasSource" list="subjectNames" placeholder="來源科目（課表上的名稱）" aria-label="來源科目">
+      <span aria-hidden="true">→ 歸入</span>
+      <input id="aliasTarget" list="subjectNames" placeholder="目標科目" aria-label="目標科目">
+      <button class="btn primary" id="aliasAddBtn">新增合併</button>
+      <datalist id="subjectNames">${state.subjects.map(s => `<option value="${esc(s.name)}">`).join('')}</datalist>
+    </div>
+    <p class="muted small">移除別名只影響之後的匯入，已合併過去的照片不會自動搬回來。</p>
+  </div>
   <div class="panel"><h2 style="margin-top:0">照片保存方式</h2>
     ${[['original', '保留原圖（預設）', '不壓縮，放大看黑板最清晰；占用空間最大。'],
        ['high', '高畫質省空間', '最長邊縮到 2560px，放大仍清楚，空間約減半。'],
@@ -445,7 +483,64 @@ function settingsHtml() {
     <p class="small">本 App 不上傳照片與課表、不使用追蹤碼。唯一連網時機：你主動用圖片匯入課表時，
     第一次需下載 OCR 辨識引擎（之後離線可用，辨識在本機進行）；以及瀏覽器載入本頁本身。</p></div>`;
 }
+function aliasListHtml() {
+  const entries = Object.entries(state.aliases || {});
+  if (!entries.length) return '<p class="muted small">目前沒有別名設定。</p>';
+  return entries.map(([s, t]) => `<div class="alias-row">
+    <span class="badge">${esc(s)}</span><span aria-hidden="true">→</span>
+    <span class="badge">${esc(resolveAliasName(s, state.aliases))}</span>
+    ${resolveAliasName(s, state.aliases) !== t ? `<span class="muted small">（經 ${esc(t)}）</span>` : ''}
+    <div class="spacer"></div>
+    <button class="btn small ghost" data-alias-remove="${esc(s)}">移除</button></div>`).join('');
+}
+async function setAlias(source, target) {
+  const check = validateAlias(source, target, state.aliases);
+  if (!check.ok) { toast(check.error); return false; }
+  const srcName = source.trim(), tgtName = target.trim();
+  const srcSubject = state.subjects.find(s => s.name === srcName);
+  const photoCount = srcSubject ? photos.filter(p => p.subjectIds.includes(srcSubject.id)).length : 0;
+  const ok = await confirmModal('科目合併',
+    `把「${esc(srcName)}」歸入「${esc(resolveAliasName(tgtName, { ...state.aliases, [srcName]: tgtName }))}」？<br>
+     之後匯入的課表與照片會自動進目標科目；${photoCount ? `目前「${esc(srcName)}」的 ${photoCount} 張照片（含手動移動過的）也會一併搬過去。` : '目前沒有已歸檔照片需要搬移。'}<br>
+     之後移除別名，已搬過去的照片不會自動搬回。`, '確定合併');
+  if (!ok) return false;
+  state.aliases[srcName] = tgtName;
+  const targetSubject = ensureSubject(tgtName);
+  if (srcSubject && srcSubject.id !== targetSubject.id) {
+    for (const slot of state.slots) {
+      if (!slot.subjectIds.includes(srcSubject.id)) continue;
+      const names = slot.subjectIds.map((id, i) => slot.sourceNames?.[i] || subjectById(id)?.name || '');
+      const pairs = slot.subjectIds.map((id, i) => ({
+        id: id === srcSubject.id ? targetSubject.id : id, src: names[i],
+      }));
+      const dedup = [...new Map(pairs.map(p => [p.id, p])).values()];
+      slot.subjectIds = dedup.map(p => p.id);
+      slot.sourceNames = dedup.map(p => p.src);
+      if (slot.primarySubjectId === srcSubject.id) slot.primarySubjectId = targetSubject.id;
+    }
+    for (const p of photos) {
+      if (!p.subjectIds.includes(srcSubject.id)) continue;
+      p.subjectIds = [...new Set(p.subjectIds.map(id => id === srcSubject.id ? targetSubject.id : id))];
+      if (p.primarySubjectId === srcSubject.id) p.primarySubjectId = targetSubject.id;
+      await db.photoPut(p);
+    }
+  }
+  await saveState();
+  toast(`已設定：${srcName} → ${resolveAliasName(srcName, state.aliases)}`);
+  return true;
+}
 function bindSettings() {
+  $('#aliasAddBtn').onclick = async () => {
+    const source = $('#aliasSource').value, target = $('#aliasTarget').value;
+    if (await setAlias(source, target)) render();
+  };
+  document.querySelectorAll('[data-alias-remove]').forEach(b => b.onclick = async () => {
+    const source = b.dataset.aliasRemove;
+    if (!await confirmModal('移除別名',
+      `移除「${esc(source)}」的合併設定？之後匯入會重新建立獨立科目；已合併過去的照片不會自動搬回。`, '移除')) return;
+    delete state.aliases[source];
+    await saveState(); toast('別名已移除'); render();
+  });
   $('#setImportSchedule').onclick = scheduleImportMenu;
   $('#setDemo').onclick = loadDemo;
   $('#setExportCsv').onclick = () => download('timetable.csv', scheduleToCsv(state.slots, subjectsMap()), 'text/csv');
@@ -476,7 +571,7 @@ function bindSettings() {
     if (!await confirmModal('清空全部資料', '科目、課表、照片副本、簽到紀錄都會刪除，<strong>無法復原</strong>。確定嗎？', '全部清空')) return;
     await db.clearAllData();
     photos = []; urlCache.clear();
-    state = { subjects: [], slots: [], checkins: [], settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '' } };
+    state = { subjects: [], slots: [], checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '' } };
     await saveState(); toast('已清空'); navigate('home');
   };
 }
@@ -526,6 +621,9 @@ function subjectModal(existing = null) {
   if (del) del.onclick = async () => {
     if (!await confirmModal('刪除科目', `刪除「${esc(existing.name)}」？該科照片會變成未分類（雙標籤照片保留另一科），課表時段會移除此科。`, '刪除')) return;
     state.subjects = state.subjects.filter(s => s.id !== existing.id);
+    for (const [s, t] of Object.entries(state.aliases || {})) {
+      if (s === existing.name || t === existing.name) delete state.aliases[s];
+    }
     state.slots = state.slots.map(s => ({ ...s, subjectIds: s.subjectIds.filter(id => id !== existing.id) }))
       .filter(s => s.subjectIds.length);
     for (const p of photos.filter(p => p.subjectIds.includes(existing.id))) {
@@ -539,7 +637,16 @@ function subjectModal(existing = null) {
     const name = root.querySelector('#subjName').value.trim();
     if (!name) return toast('請輸入科目名稱');
     const note = root.querySelector('#subjNote').value.trim();
-    if (existing) Object.assign(existing, { name, note, emoji, color });
+    if (existing) {
+      if (existing.name !== name) {
+        const next = {};
+        for (const [s, t] of Object.entries(state.aliases || {})) {
+          next[s === existing.name ? name : s] = t === existing.name ? name : t;
+        }
+        state.aliases = next;
+      }
+      Object.assign(existing, { name, note, emoji, color });
+    }
     else state.subjects.push({ id: uid(), name, note, emoji, color });
     await saveState(); close(); toast('科目已儲存'); render();
   };
@@ -547,6 +654,7 @@ function subjectModal(existing = null) {
 
 // ---------- 課表匯入 ----------
 function ensureSubject(name) {
+  name = resolveAliasName(name, state.aliases);
   let s = state.subjects.find(x => x.name === name);
   if (!s) {
     s = { id: uid(), name, note: '', emoji: EMOJIS[state.subjects.length % EMOJIS.length],
@@ -559,12 +667,20 @@ async function applyScheduleEntries(entries, mode) {
   if (mode === 'replace') state.slots = [];
   let added = 0;
   for (const e of entries) {
-    const subjectIds = e.subjectNames.map(n => ensureSubject(n).id);
-    const primary = subjectIds[e.subjectNames.indexOf(e.primaryName)] || subjectIds[0];
+    const pairs = [...new Map(e.subjectNames.map(n => {
+      const subject = ensureSubject(n); // 別名來源會解析到目標科目
+      return [subject.id, { id: subject.id, src: n }];
+    })).values()];
+    const subjectIds = pairs.map(p => p.id);
+    const primaryName = resolveAliasName(e.primaryName, state.aliases);
+    const primary = pairs.find(p => subjectById(p.id)?.name === primaryName)?.id || subjectIds[0];
     const dup = state.slots.some(s => s.weekday === e.weekday && s.start === e.start && s.end === e.end
       && s.subjectIds.join() === subjectIds.join());
     if (!dup) {
-      state.slots.push({ id: uid(), weekday: e.weekday, start: e.start, end: e.end, subjectIds, primarySubjectId: primary });
+      state.slots.push({
+        id: uid(), weekday: e.weekday, start: e.start, end: e.end, subjectIds,
+        primarySubjectId: primary, sourceNames: pairs.map(p => p.src),
+      });
       added++;
     }
   }
@@ -602,77 +718,315 @@ function ocrExplainModal() {
   root.querySelector('[data-act=ok]').onclick = () => { close(); $('#scheduleImageInput').click(); };
 }
 
+/** 選好圖片後先裁切：只框住課表表格本體，辨識才不會被截圖雜訊干擾。 */
 async function handleScheduleImage(file) {
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) {
+    scheduleConfirmGrid(null, '手動填課表', {
+      imageUrl: URL.createObjectURL(file),
+      notice: '這張圖片讀取失敗。已改為手動填寫，節次時間已預填，照著課表圖填科目即可。',
+    });
+    return;
+  }
+  const crop = await cropScheduleImage(file, bmp);
+  if (!crop) return; // 使用者取消
+  await recognizeSchedule(crop.canvas, crop.imageUrl);
+}
+
+/** 裁切畫面：滑桿調整四邊，框外變暗即時預覽。回傳 {canvas, imageUrl} 或 null（取消）。 */
+function cropScheduleImage(file, bmp) {
+  return new Promise(resolve => {
+    const W = bmp.width, H = bmp.height;
+    // 預設裁切：先試偵測格線推估表格範圍；偵測不到且像手機截圖（高瘦）就預裁上下
+    let def = { top: 0, bottom: 0, left: 0, right: 0 };
+    try {
+      const scale = Math.min(1, 900 / W);
+      const c = document.createElement('canvas');
+      c.width = Math.round(W * scale); c.height = Math.round(H * scale);
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0, c.width, c.height);
+      const grid = detectGrid(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height, true);
+      if (grid) {
+        const colW = grid.cols[1] - grid.cols[0];
+        def = {
+          left: Math.max(0, (grid.cols[0] - colW * 1.05) / c.width * 100),
+          right: Math.max(0, (1 - (grid.cols[6] + colW * 0.15) / c.width) * 100),
+          top: Math.max(0, (grid.rows[0][0] / c.height - 0.14) * 100),
+          bottom: Math.max(0, (1 - (grid.rows[7][1] / c.height + 0.02)) * 100),
+        };
+      } else if (H / W > 1.6) {
+        def = { top: 5, bottom: 30, left: 2, right: 2 };
+      }
+    } catch { /* 偵測失敗就用預設值 */ }
+    const url = URL.createObjectURL(file);
+    const slider = (key, label) => `<label class="crop-slider"><span>${label}</span>
+      <input type="range" min="0" max="45" step="0.5" value="${def[key].toFixed(1)}" data-crop="${key}"
+        aria-label="裁切${label}"><output data-crop-out="${key}"></output></label>`;
+    const { root, close } = openModal(`<h2>裁切課表範圍</h2>
+      <p class="small notice-box">只框住<strong>課表表格本體</strong>，去掉手機狀態列、瀏覽器列與下方彙總表，辨識會準很多。框線已先幫你估好，拉滑桿微調即可。</p>
+      <div class="crop-wrap"><img src="${url}" alt="你選擇的課表圖片"><div class="crop-rect" id="cropRect"></div></div>
+      <div class="crop-sliders">${slider('top', '上')}${slider('bottom', '下')}${slider('left', '左')}${slider('right', '右')}</div>
+      <div class="actions"><button class="btn" data-act="cancel">取消</button>
+      <button class="btn" data-act="full">不裁切，整張辨識</button>
+      <button class="btn primary" data-act="ok">開始辨識</button></div>`, { wide: true });
+    const rect = root.querySelector('#cropRect');
+    const values = () => Object.fromEntries(
+      [...root.querySelectorAll('[data-crop]')].map(el => [el.dataset.crop, Number(el.value)]));
+    const update = () => {
+      const v = values();
+      rect.style.cssText = `top:${v.top}%;bottom:${v.bottom}%;left:${v.left}%;right:${v.right}%`;
+      for (const el of root.querySelectorAll('[data-crop-out]')) {
+        el.textContent = `${Math.round(v[el.dataset.cropOut])}%`;
+      }
+    };
+    root.querySelectorAll('[data-crop]').forEach(el => el.oninput = update);
+    update();
+    const finish = v => {
+      close();
+      if (!v) { URL.revokeObjectURL(url); resolve(null); return; }
+      const x = Math.round(W * v.left / 100), y = Math.round(H * v.top / 100);
+      const w = Math.round(W * (100 - v.left - v.right) / 100);
+      const h = Math.round(H * (100 - v.top - v.bottom) / 100);
+      const outScale = Math.min(1, 1600 / Math.max(1, w));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * outScale));
+      canvas.height = Math.max(1, Math.round(h * outScale));
+      canvas.getContext('2d').drawImage(bmp, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      resolve({ canvas, imageUrl: url });
+    };
+    root.querySelector('[data-act=cancel]').onclick = () => finish(null);
+    root.querySelector('[data-act=full]').onclick = () => finish({ top: 0, bottom: 0, left: 0, right: 0 });
+    root.querySelector('[data-act=ok]').onclick = () => finish(values());
+  });
+}
+
+/** 對裁切後的課表圖做 OCR：偵測到格線就逐格辨識，否則整圖辨識後對應格子。 */
+async function recognizeSchedule(canvas, imageUrl) {
   const { root, close } = openModal(`<h2>正在辨識課表…</h2>
     <p class="muted">在本機辨識中，圖片沒有上傳。手機較慢時請稍等。</p>
     <div class="progress"><i id="ocrBar" style="width:5%"></i></div>
     <p class="small" id="ocrStatus">載入辨識引擎…</p>`);
   const bar = root.querySelector('#ocrBar'), status = root.querySelector('#ocrStatus');
+  let worker = null;
   try {
-    const bmp = await createImageBitmap(file).catch(() => null);
-    const words = await recognizeImage(file, pct => {
-      bar.style.width = `${Math.max(5, pct)}%`; status.textContent = `辨識中 ${pct}%`;
-    });
-    const { cells, method } = mapWordsToCells(words, bmp?.width, bmp?.height);
+    worker = await createOcrWorker();
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const grid = detectGrid(img.data, canvas.width, canvas.height, true);
+    let cells, method;
+    if (grid) {
+      method = '表格格線逐格辨識';
+      cells = new Map();
+      const jobs = [];
+      for (let wd = 1; wd <= 6; wd++) {
+        for (let p = 1; p <= 8; p++) jobs.push([wd, p]);
+      }
+      let done = 0;
+      for (const [wd, p] of jobs) {
+        const x0 = grid.cols[wd - 1] + 3, x1 = grid.cols[wd] - 3;
+        const [y0, y1] = [grid.rows[p - 1][0] + 3, grid.rows[p - 1][1] - 3];
+        const makeCellCanvas = scale => {
+          const pad = 24;
+          const cellCanvas = document.createElement('canvas');
+          cellCanvas.width = Math.round((x1 - x0) * scale) + pad * 2;
+          cellCanvas.height = Math.round((y1 - y0) * scale) + pad * 2;
+          const cctx = cellCanvas.getContext('2d');
+          cctx.fillStyle = '#fff'; cctx.fillRect(0, 0, cellCanvas.width, cellCanvas.height);
+          cctx.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, pad, pad, (x1 - x0) * scale, (y1 - y0) * scale);
+          return cellCanvas;
+        };
+        const cellCanvas = makeCellCanvas(Math.min(4, Math.max(2, 360 / Math.max(1, x1 - x0))));
+        // 空格（幾乎沒有墨跡）直接跳過，省時間也不會辨識出亂碼
+        const data = cellCanvas.getContext('2d', { willReadFrequently: true })
+          .getImageData(24, 24, cellCanvas.width - 48, cellCanvas.height - 48).data;
+        let dark = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          if ((data[i] + data[i + 1] + data[i + 2]) / 3 < 170) dark++;
+        }
+        done++;
+        bar.style.width = `${Math.round(done / jobs.length * 100)}%`;
+        status.textContent = `辨識中 ${done}/${jobs.length} 格`;
+        if (dark / (data.length / 16) < 0.004) continue;
+        const ocrCell = async img => {
+          const words = await recognizeWords(worker, img);
+          const raw = words.map(w => w.text).join('');
+          const confidence = words.length
+            ? Math.round(words.reduce((s, w) => s + w.confidence, 0) / words.length) : 0;
+          return { raw, confidence, ...cleanCellText(raw, confidence) };
+        };
+        let result = await ocrCell(cellCanvas);
+        // 空格或低信心：換倍率重辨一次（實測可救回多數漏辨格），取較好的結果
+        if (!result.subjects.length || (result.uncertain && result.confidence < 60)) {
+          const retry = await ocrCell(makeCellCanvas(2));
+          const score = r => r.subjects.length * 2 + (r.uncertain ? 0 : 1);
+          if (score(retry) > score(result)) result = retry;
+        }
+        const { raw, confidence, subjects, uncertain } = result;
+        cells.set(`${wd}-${p}`, {
+          text: subjects[0] || '', text2: subjects[1] || '', confidence, raw, uncertain,
+        });
+      }
+    } else {
+      method = '整圖辨識（未偵測到表格格線）';
+      status.textContent = '辨識中…';
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      const words = await recognizeWords(worker, blob);
+      ({ cells } = mapWordsToCells(words, canvas.width, canvas.height));
+    }
     close();
+    const filled = [...cells.values()].filter(c => c.text).length;
+    const unsure = [...cells.values()].filter(c => c.uncertain).length;
     scheduleConfirmGrid(cells, '確認辨識結果', {
-      imageUrl: URL.createObjectURL(file),
-      notice: `對應方式：${method}。黃底格子是辨識信心較低或可能混入老師姓名的格子，請逐格核對，只保留科目名稱；同格兩個科目請分開填在兩欄。`,
+      imageUrl,
+      notice: `辨識方式：${method}，預填了 ${filled} 格${unsure ? `，其中 ${unsure} 格信心較低已標黃` : ''}。請逐天核對：空格或標黃的格子請照原圖補上；同格兩個科目分開填兩欄。`,
     });
   } catch (err) {
     close();
     scheduleConfirmGrid(null, '手動填課表', {
-      imageUrl: URL.createObjectURL(file),
-      notice: `圖片辨識失敗（${esc(err.message || err)}）。已改為手動填寫，節次時間已預填，照著左邊課表圖填科目即可。`,
+      imageUrl,
+      notice: `圖片辨識失敗（${esc(err.message || err)}）。已改為手動填寫，節次時間已預填，照著課表圖填科目即可。`,
     });
+  } finally {
+    if (worker) await worker.terminate().catch(() => {});
   }
 }
 
-/** 課表確認畫面：週一~週六 × 第1~8節，全部可編輯。cells 為 OCR 預填 Map 或 null。 */
+/**
+ * 課表確認畫面（手機優先）：星期分頁 × 每節一張卡，全部可編輯。
+ * cells 為 OCR 預填 Map（值含 text/text2/confidence/uncertain）或 null（手動填）。
+ */
 function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}) {
-  const head = `<tr><th>節次／時間</th>${WEEKDAY_NAMES.slice(0, 6).map(n => `<th>${n}</th>`).join('')}</tr>`;
-  const rows = DEFAULT_PERIODS.map(p => {
-    const tds = [1, 2, 3, 4, 5, 6].map(wd => {
-      const cell = cells?.get(`${wd}-${p.period}`);
-      const uncertain = cell && cell.text && cell.confidence < 70;
-      return `<td class="${uncertain ? 'uncertain' : ''}">
-        <input data-cell="${wd}-${p.period}-1" value="${esc(cell?.text || '')}" placeholder="科目"
-          aria-label="${WEEKDAY_NAMES[wd - 1]}第${p.period}節科目">
-        <input data-cell="${wd}-${p.period}-2" value="" placeholder="第二科目（選填）"
-          aria-label="${WEEKDAY_NAMES[wd - 1]}第${p.period}節第二科目" style="margin-top:4px">
-        <select data-primary="${wd}-${p.period}" aria-label="主要科目" style="width:100%;margin-top:4px">
-          <option value="1">主要：第一科</option><option value="2">主要：第二科</option></select>
-        ${cell && cell.text ? `<div class="muted" style="font-size:.72rem">信心 ${cell.confidence}%</div>` : ''}
-      </td>`;
-    }).join('');
-    return `<tr><th>第${p.period}節<br>
-      <input type="time" data-period-start="${p.period}" value="${p.start}" style="width:104px" aria-label="第${p.period}節開始"><br>
-      <input type="time" data-period-end="${p.period}" value="${p.end}" style="width:104px" aria-label="第${p.period}節結束"></th>${tds}</tr>`;
-  }).join('');
-  const { root, close } = openModal(`<h2>${esc(title)}</h2>
-    ${notice ? `<p class="small notice-box">${notice}</p>` : ''}
-    <div class="confirm-layout">
-      ${imageUrl ? `<div><img class="orig" src="${imageUrl}" alt="你上傳的課表圖片"><p class="muted small">原圖只顯示在這裡核對，不會上傳或存進 App。</p></div>` : '<div></div>'}
-      <div class="tablewrap"><table class="confirm">${head}${rows}</table></div>
+  const data = {}; // `${wd}-${p}` -> {s1, s2, primary, confidence, raw, uncertain}
+  for (let wd = 1; wd <= 6; wd++) {
+    for (let p = 1; p <= 8; p++) {
+      const c = cells?.get(`${wd}-${p}`);
+      data[`${wd}-${p}`] = {
+        s1: c?.text || '', s2: c?.text2 || '', primary: 1,
+        confidence: c?.confidence ?? null, raw: c?.raw || '',
+        uncertain: cells ? (c ? !!c.uncertain : false) : false,
+      };
+    }
+  }
+  const times = DEFAULT_PERIODS.map(p => ({ period: p.period, start: p.start, end: p.end }));
+  let activeDay = Math.min(weekdayOf(new Date()), 6);
+
+  const { root, close } = openModal(`
+    <div class="confirm-head">
+      <h2>${esc(title)}</h2>
+      ${notice ? `<p class="small notice-box">${notice}</p>` : ''}
+      ${imageUrl ? `<details class="orig-wrap"><summary>看原圖核對（點開，可放大捲動）</summary>
+        <div class="orig-scroll"><img class="orig" src="${imageUrl}" alt="你上傳的課表圖片"></div>
+        <p class="muted small">原圖只顯示在這裡核對，不會上傳或存進 App。</p></details>` : ''}
+      <div class="day-tabs" role="tablist" aria-label="星期"></div>
+      <p class="small muted" id="confirmSummary"></p>
     </div>
-    <div class="field"><label>匯入方式</label>
-      <label style="font-weight:400"><input type="radio" name="impMode" value="replace" checked style="width:auto"> 取代現有課表（新學期）</label><br>
-      <label style="font-weight:400"><input type="radio" name="impMode" value="merge" style="width:auto"> 合併到現有課表（保留原時段）</label></div>
-    <div class="actions"><button class="btn" data-act="cancel">取消</button>
-    <button class="btn primary" data-act="ok">確認無誤，匯入課表</button></div>`, { wide: true });
+    <div class="confirm-body" id="confirmBody"></div>
+    <div class="confirm-foot">
+      <div class="imp-modes" role="radiogroup" aria-label="匯入方式">
+        <label><input type="radio" name="impMode" value="replace" checked> 取代現有課表</label>
+        <label><input type="radio" name="impMode" value="merge"> 合併到現有課表</label>
+      </div>
+      <div class="actions">
+        <button class="btn" data-act="cancel">取消</button>
+        <button class="btn primary" data-act="ok">確認無誤，匯入課表</button>
+      </div>
+    </div>`, { wide: true, cls: 'confirm-modal' });
+
+  const tabsEl = root.querySelector('.day-tabs');
+  const bodyEl = root.querySelector('#confirmBody');
+  const summaryEl = root.querySelector('#confirmSummary');
+
+  const dayStats = wd => {
+    let filled = 0, unsure = 0;
+    for (let p = 1; p <= 8; p++) {
+      const d = data[`${wd}-${p}`];
+      if (d.s1.trim() || d.s2.trim()) filled++;
+      if (d.uncertain) unsure++;
+    }
+    return { filled, unsure };
+  };
+  const renderSummary = () => {
+    let filled = 0, unsure = 0;
+    for (let wd = 1; wd <= 6; wd++) {
+      const s = dayStats(wd); filled += s.filled; unsure += s.unsure;
+    }
+    summaryEl.textContent = `已填 ${filled} 格${unsure ? `，${unsure} 格標黃待確認（改過之後標黃會消失）` : ''}`;
+  };
+  const renderTabs = () => {
+    tabsEl.innerHTML = WEEKDAY_NAMES.slice(0, 6).map((n, i) => {
+      const wd = i + 1, s = dayStats(wd);
+      return `<button role="tab" data-day="${wd}" class="${wd === activeDay ? 'active' : ''}"
+        aria-selected="${wd === activeDay}">${n}<small>${s.filled} 格${s.unsure ? ` · <span class="warn-dot" aria-label="${s.unsure} 格待確認"></span>${s.unsure}` : ''}</small></button>`;
+    }).join('');
+    tabsEl.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
+      activeDay = Number(b.dataset.day); renderTabs(); renderBody();
+    });
+  };
+  const confBadge = d => {
+    if (d.confidence == null) return '';
+    const cls = d.confidence >= 75 ? 'good' : d.confidence >= 55 ? 'mid' : 'low';
+    const label = d.confidence >= 75 ? '辨識信心高' : d.confidence >= 55 ? '請核對' : '信心低，請核對';
+    return `<span class="conf-badge ${cls}" title="${label}">信心 ${d.confidence}%</span>`;
+  };
+  const renderBody = () => {
+    bodyEl.innerHTML = times.map(t => {
+      const d = data[`${activeDay}-${t.period}`];
+      const showPrimary = !!(d.s1.trim() && d.s2.trim());
+      return `<section class="slot-card${d.uncertain ? ' uncertain' : ''}" data-slot="${t.period}">
+        <header>
+          <strong>第${t.period}節</strong>
+          <span class="slot-times">
+            <input type="time" data-time="start" value="${t.start}" aria-label="第${t.period}節開始時間">
+            <span aria-hidden="true">–</span>
+            <input type="time" data-time="end" value="${t.end}" aria-label="第${t.period}節結束時間">
+          </span>
+          ${confBadge(d)}
+        </header>
+        <input data-field="s1" value="${esc(d.s1)}" placeholder="科目（沒課就留空）"
+          aria-label="${WEEKDAY_NAMES[activeDay - 1]}第${t.period}節科目">
+        <input data-field="s2" value="${esc(d.s2)}" placeholder="第二科目（同格兩科才填，選填）"
+          aria-label="${WEEKDAY_NAMES[activeDay - 1]}第${t.period}節第二科目">
+        <label class="primary-row" ${showPrimary ? '' : 'hidden'}>主要科目
+          <select data-field="primary" aria-label="主要科目">
+            <option value="1" ${d.primary === 1 ? 'selected' : ''}>第一科</option>
+            <option value="2" ${d.primary === 2 ? 'selected' : ''}>第二科</option>
+          </select>
+        </label>
+        ${d.uncertain && d.raw && d.raw !== d.s1 ? `<p class="raw-hint">原始辨識：${esc(d.raw.slice(0, 24))}</p>` : ''}
+      </section>`;
+    }).join('');
+    bodyEl.querySelectorAll('.slot-card').forEach(card => {
+      const p = Number(card.dataset.slot);
+      const d = data[`${activeDay}-${p}`];
+      card.querySelectorAll('[data-time]').forEach(el => {
+        el.onchange = () => { times[p - 1][el.dataset.time] = el.value; };
+      });
+      card.querySelectorAll('[data-field]').forEach(el => {
+        el.oninput = el.onchange = () => {
+          if (el.dataset.field === 'primary') d.primary = Number(el.value);
+          else d[el.dataset.field] = el.value;
+          if (d.uncertain) { d.uncertain = false; card.classList.remove('uncertain'); }
+          const primaryRow = card.querySelector('.primary-row');
+          primaryRow.hidden = !(d.s1.trim() && d.s2.trim());
+          renderTabs(); renderSummary();
+        };
+      });
+    });
+  };
+  renderTabs(); renderBody(); renderSummary();
+
   root.querySelector('[data-act=cancel]').onclick = close;
   root.querySelector('[data-act=ok]').onclick = async () => {
     const entries = [];
-    for (const p of DEFAULT_PERIODS) {
-      const start = root.querySelector(`[data-period-start="${p.period}"]`).value;
-      const end = root.querySelector(`[data-period-end="${p.period}"]`).value;
+    for (const t of times) {
       for (let wd = 1; wd <= 6; wd++) {
-        const s1 = root.querySelector(`[data-cell="${wd}-${p.period}-1"]`).value.trim();
-        const s2 = root.querySelector(`[data-cell="${wd}-${p.period}-2"]`).value.trim();
-        if (!s1 && !s2) continue;
-        const names = [s1, s2].filter(Boolean);
-        const primaryIdx = Number(root.querySelector(`[data-primary="${wd}-${p.period}"]`).value) - 1;
-        entries.push({ weekday: wd, start, end, subjectNames: names, primaryName: names[primaryIdx] || names[0] });
+        const d = data[`${wd}-${t.period}`];
+        const names = [d.s1.trim(), d.s2.trim()].filter(Boolean);
+        if (!names.length) continue;
+        entries.push({
+          weekday: wd, start: t.start, end: t.end,
+          subjectNames: names, primaryName: names[d.primary - 1] || names[0],
+        });
       }
     }
     if (!entries.length) return toast('課表是空的，至少填一格科目');
@@ -690,7 +1044,7 @@ async function handleScheduleFile(file) {
     if (file.name.toLowerCase().endsWith('.json')) {
       const cfg = parseConfigImport(text);
       if (!await confirmModal('匯入設定檔', `檔案含 ${cfg.subjects.length} 個科目、${cfg.slots.length} 個時段。將取代目前科目與課表（照片保留）。確定嗎？`, '匯入')) return;
-      state.subjects = cfg.subjects; state.slots = cfg.slots;
+      state.subjects = cfg.subjects; state.slots = cfg.slots; state.aliases = cfg.aliases || {};
       if (cfg.checkins.length) state.checkins = cfg.checkins;
       await saveState(); toast('匯入完成'); render(); return;
     }
@@ -731,7 +1085,7 @@ async function importPhotoFiles(files) {
       if (capture) source = 'exif';
     }
     if (!capture) capture = new Date(file.lastModified || Date.now());
-    const r = classifyPhoto(capture, state.slots, state.settings.buffer);
+    const r = classify(capture);
     let blob = file;
     try {
       if (state.settings.quality === 'high') blob = await resizeBlob(file, 2560, 0.9);
@@ -784,7 +1138,7 @@ function lightbox(id) {
     <div class="lb-fields">
       <div class="field"><label>改歸屬科目</label>
         <select id="lbSubject"><option value="unclassified">未分類</option>
-        ${state.subjects.map(s => `<option value="${s.id}" ${p.primarySubjectId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+        ${visibleSubjects().map(s => `<option value="${s.id}" ${p.primarySubjectId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <div class="field"><label>微調拍攝時間</label>
         <input type="datetime-local" id="lbTime" value="${dtLocal}"></div>
     </div>
@@ -820,7 +1174,7 @@ function lightbox(id) {
       p.primarySubjectId = target === 'unclassified' ? null : target;
       p.manualOverride = true;
     } else if (timeChanged && !p.manualOverride) {
-      const r = classifyPhoto(new Date(p.captureTime), state.slots, state.settings.buffer);
+      const r = classify(new Date(p.captureTime));
       p.subjectIds = r.subjectIds; p.primarySubjectId = r.primarySubjectId;
     }
     await db.photoPut(p); close(); toast('已儲存'); render();
@@ -866,7 +1220,7 @@ async function loadDemo() {
     while (weekdayOf(d) !== weekday) d.setDate(d.getDate() - 1); // 最近的該星期
     const [h, m] = DEFAULT_PERIODS[period - 1].start.split(':').map(Number);
     d.setHours(h, m + 20, 0, 0);
-    const r = classifyPhoto(d, state.slots, state.settings.buffer);
+    const r = classify(d);
     const photo = { id: uid(), blob, thumbBlob: blob, name: `demo-${title}.jpg`,
       captureTime: d.getTime(), source: 'demo', subjectIds: r.subjectIds,
       primarySubjectId: r.primarySubjectId, manualOverride: false, starred: title === '基本電學', note: '' };

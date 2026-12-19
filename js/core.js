@@ -41,7 +41,7 @@ export function weekdayOf(date) {
  * 同時段多科目（或多時段同時命中）→ 全部標籤都給，primary 取第一個時段的 primary。
  * 回傳 {subjectIds, primarySubjectId, matchType:'exact'|'buffer'|'none', slotIds}
  */
-export function classifyPhoto(captureDate, slots, bufferMinutes = 10) {
+export function classifyPhoto(captureDate, slots, bufferMinutes = 10, resolveId = null) {
   const none = { subjectIds: [], primarySubjectId: null, matchType: 'none', slotIds: [] };
   if (!(captureDate instanceof Date) || Number.isNaN(captureDate.getTime())) return none;
   const wd = weekdayOf(captureDate);
@@ -64,11 +64,18 @@ export function classifyPhoto(captureDate, slots, bufferMinutes = 10) {
     chosen = scored.filter(x => x.dist === best);
     matchType = 'buffer';
   }
+  const resolve = id => (resolveId ? resolveId(id) : id);
   const subjectIds = [];
-  for (const x of chosen) for (const id of x.s.subjectIds) if (!subjectIds.includes(id)) subjectIds.push(id);
+  for (const x of chosen) {
+    for (const rawId of x.s.subjectIds) {
+      const id = resolve(rawId);
+      if (id && !subjectIds.includes(id)) subjectIds.push(id);
+    }
+  }
   let primary = null;
   for (const x of chosen) {
-    if (x.s.primarySubjectId && subjectIds.includes(x.s.primarySubjectId)) { primary = x.s.primarySubjectId; break; }
+    const pid = x.s.primarySubjectId ? resolve(x.s.primarySubjectId) : null;
+    if (pid && subjectIds.includes(pid)) { primary = pid; break; }
   }
   if (!primary) primary = subjectIds[0] || null;
   return { subjectIds, primarySubjectId: primary, matchType, slotIds: chosen.map(x => x.s.id) };
@@ -78,6 +85,48 @@ export function classifyPhoto(captureDate, slots, bufferMinutes = 10) {
 export function shouldReclassify(photo) {
   if (!photo || photo.manualOverride) return false;
   return !Array.isArray(photo.subjectIds) || photo.subjectIds.length === 0;
+}
+
+
+// ---------- 科目別名 / 合併 ----------
+// aliases: { 來源科目名: 目標科目名 }，例如 { '專業課輔A': '電工機械' }
+// 以名稱對應，匯入課表（CSV/JSON/OCR）時自動歸入目標科目，不建立來源科目資料夾。
+
+/** 沿別名鏈解析到最終目標名稱（循環時停在重複前，不無限迴圈）。 */
+export function resolveAliasName(name, aliases) {
+  let cur = String(name || '').trim();
+  const seen = new Set([cur]);
+  while (aliases && aliases[cur] && !seen.has(aliases[cur])) {
+    cur = aliases[cur];
+    seen.add(cur);
+  }
+  return cur;
+}
+
+/** 檢查新增別名是否合法：不可空白、不可自己歸自己、不可形成循環。回傳 {ok, error} */
+export function validateAlias(source, target, aliases) {
+  const s = String(source || '').trim(), t = String(target || '').trim();
+  if (!s || !t) return { ok: false, error: '來源科目與目標科目都要填' };
+  if (s === t) return { ok: false, error: '不能把科目歸入它自己' };
+  // 若目標沿現有別名鏈最後會回到來源，就是循環
+  let cur = t;
+  const seen = new Set();
+  while (cur) {
+    if (cur === s) return { ok: false, error: `會形成循環：${s} → ${t} → … → ${s}` };
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    cur = aliases?.[cur];
+  }
+  return { ok: true, error: '' };
+}
+
+/** 把課表 entries 的科目名套用別名（去重、primary 同步），回傳新 entries，不改原陣列。 */
+export function applyAliasesToEntries(entries, aliases) {
+  if (!aliases || !Object.keys(aliases).length) return entries;
+  return (entries || []).map(e => {
+    const subjectNames = [...new Set(e.subjectNames.map(n => resolveAliasName(n, aliases)))];
+    return { ...e, subjectNames, primaryName: resolveAliasName(e.primaryName, aliases) };
+  });
 }
 
 // ---------- 課表 CSV ----------
@@ -144,18 +193,27 @@ export function buildConfigExport(state) {
   return {
     app: 'class-photo-organizer', version: 1, exportedAt: new Date().toISOString(),
     subjects: state.subjects || [], slots: state.slots || [],
-    settings: state.settings || {}, checkins: state.checkins || [],
+    settings: state.settings || {}, checkins: state.checkins || [], aliases: state.aliases || {},
   };
 }
 export function parseConfigImport(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== 'object') throw new Error('檔案格式不正確');
   if (!Array.isArray(data.subjects) || !Array.isArray(data.slots)) throw new Error('缺少 subjects / slots 欄位');
+  const aliases = {};
+  if (data.aliases && typeof data.aliases === 'object') {
+    for (const [s, t] of Object.entries(data.aliases)) {
+      if (typeof s === 'string' && typeof t === 'string' && validateAlias(s, t, aliases).ok) {
+        aliases[s.trim()] = t.trim();
+      }
+    }
+  }
   return {
     subjects: data.subjects.filter(s => s && s.id && s.name),
     slots: data.slots.filter(s => s && s.weekday >= 1 && s.weekday <= 7 && Array.isArray(s.subjectIds)),
     settings: (data.settings && typeof data.settings === 'object') ? data.settings : {},
     checkins: Array.isArray(data.checkins) ? data.checkins.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
+    aliases,
   };
 }
 

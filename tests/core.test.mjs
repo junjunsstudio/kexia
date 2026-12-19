@@ -146,3 +146,63 @@ test('EXIF 非 JPEG / 無 EXIF 回 null 不丟例外', () => {
   assert.equal(parseExifDateTimeOriginal(new Uint8Array([0xFF, 0xD8, 0xFF, 0xD9]).buffer), null);
   assert.equal(parseExifDateTimeOriginal(new ArrayBuffer(0)), null);
 });
+
+import { resolveAliasName, validateAlias, applyAliasesToEntries } from '../js/core.js';
+
+test('別名解析：鏈式歸入與循環保護', () => {
+  const aliases = { '專業課輔A': '電工機械', '文法與修辭': '國語文', '課輔': '專業課輔A' };
+  assert.equal(resolveAliasName('專業課輔A', aliases), '電工機械');
+  assert.equal(resolveAliasName('課輔', aliases), '電工機械');
+  assert.equal(resolveAliasName('數學', aliases), '數學');
+  assert.equal(resolveAliasName('A', { A: 'B', B: 'A' }), 'B'); // 循環不無限迴圈
+});
+
+test('別名驗證：自己歸自己與循環被擋', () => {
+  assert.equal(validateAlias('數學', '數學', {}).ok, false);
+  assert.equal(validateAlias('', '數學', {}).ok, false);
+  assert.equal(validateAlias('專業課輔A', '電工機械', {}).ok, true);
+  assert.equal(validateAlias('電工機械', '專業課輔A', { '專業課輔A': '電工機械' }).ok, false);
+  assert.equal(validateAlias('A', 'C', { C: 'B', B: 'A' }).ok, false);
+});
+
+test('別名套用到匯入 entries：名稱映射、去重、primary 同步', () => {
+  const aliases = { '文法與修辭': '國語文', '專業課輔A': '電工機械', '專業課輔C': '電工機械' };
+  const entries = [
+    { weekday: 1, start: '09:10', end: '10:00', subjectNames: ['文法與修辭'], primaryName: '文法與修辭' },
+    { weekday: 1, start: '16:10', end: '17:00', subjectNames: ['專業課輔A', '專業課輔C'], primaryName: '專業課輔C' },
+    { weekday: 2, start: '08:00', end: '08:50', subjectNames: ['電子學'], primaryName: '電子學' },
+  ];
+  const out = applyAliasesToEntries(entries, aliases);
+  assert.deepEqual(out[0].subjectNames, ['國語文']);
+  assert.equal(out[0].primaryName, '國語文');
+  assert.deepEqual(out[1].subjectNames, ['電工機械']); // 兩科歸入同一目標只留一科
+  assert.equal(out[1].primaryName, '電工機械');
+  assert.deepEqual(out[2].subjectNames, ['電子學']);
+  assert.deepEqual(entries[0].subjectNames, ['文法與修辭']); // 不改原陣列
+});
+
+test('分類時別名解析：照片只進目標科目', () => {
+  const aliasSlots = [
+    { id: 'a1', weekday: 1, start: '16:10', end: '17:00', subjectIds: ['cramA'], primarySubjectId: 'cramA' },
+    { id: 'a2', weekday: 1, start: '09:10', end: '10:00', subjectIds: ['cramA', 'motor'], primarySubjectId: 'cramA' },
+  ];
+  const resolveId = id => (id === 'cramA' ? 'motor' : id);
+  const r1 = classifyPhoto(mon(16, 30), aliasSlots, 10, resolveId);
+  assert.deepEqual(r1.subjectIds, ['motor']);
+  assert.equal(r1.primarySubjectId, 'motor');
+  const r2 = classifyPhoto(mon(9, 30), aliasSlots, 10, resolveId);
+  assert.deepEqual(r2.subjectIds, ['motor']); // 雙標籤歸入同科不重複
+});
+
+test('設定 JSON 含別名，匯入時過濾不合法別名', () => {
+  const exported = buildConfigExport({
+    subjects: [], slots: [], settings: {}, checkins: [],
+    aliases: { '專業課輔B': '電子學' },
+  });
+  assert.deepEqual(exported.aliases, { '專業課輔B': '電子學' });
+  const imported = parseConfigImport(JSON.stringify({
+    subjects: [], slots: [],
+    aliases: { '專業課輔B': '電子學', '電子學': '專業課輔B', '數學': '數學', '壞': 123 },
+  }));
+  assert.deepEqual(imported.aliases, { '專業課輔B': '電子學' });
+});
