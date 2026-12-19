@@ -13,7 +13,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.2.1';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
