@@ -7,6 +7,7 @@ import {
   normalizeImportRange, importRangeStartMs, isWithinImportRange, filterByImportRange,
   migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
   toggleSelected, selectAllInList, isAllSelected,
+  nextReminderDate, reminderBodiesByWeekday,
 } from './core.js';
 import * as db from './db.js';
 import {
@@ -17,7 +18,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
@@ -28,7 +29,7 @@ let state = {
   // 目前學期的鏡像參照（與 semesters 內同一份資料，方便既有邏輯直接用）
   subjects: [], slots: [], importedMediaIds: [],
   checkins: [], aliases: {},
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } },
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } },
 };
 const currentSemester = () => state.semesters.find(x => x.id === state.currentSemesterId) || state.semesters[0];
 const semPhotos = () => photosForSemester(photos, state.currentSemesterId);
@@ -104,6 +105,8 @@ async function saveState() {
   syncSemesterMirrors();
   const { subjects, slots, importedMediaIds, ...persist } = state; // 鏡像不重複存
   await db.kvSet('state', persist);
+  // 課表/設定變動時同步原生提醒排程與通知內文（不請求權限）
+  if (typeof hasNativeReminder === 'function') syncNativeReminder(false);
 }
 function photoUrl(p, thumb = false) {
   const key = p.id + (thumb ? ':t' : '');
@@ -647,6 +650,82 @@ function slotModal(slot, weekday = 1, period = null) {
   };
 }
 
+
+// ---------- 每日簽到提醒（Android 原生定時通知 / 網頁最佳努力） ----------
+const hasNativeReminder = () => !!(window.AndroidBridge
+  && typeof AndroidBridge.setDailyReminder === 'function');
+function reminderBodiesJson() {
+  const names = {};
+  for (const sub of state.subjects) names[sub.id] = sub.name;
+  return JSON.stringify(reminderBodiesByWeekday(state.slots, names));
+}
+/** 把開關/時間/整週通知內文同步給原生端排程；回傳狀態物件或 null。 */
+function syncNativeReminder(requestPermission = false) {
+  if (!hasNativeReminder()) return null;
+  try {
+    const raw = AndroidBridge.setDailyReminder(
+      !!state.settings.reminderEnabled, state.settings.reminderTime || '20:00',
+      reminderBodiesJson(), !!requestPermission);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+function nativeReminderStatus() {
+  if (!hasNativeReminder()) return null;
+  try { return JSON.parse(AndroidBridge.getReminderStatus()); } catch { return null; }
+}
+function reminderStatusText(status) {
+  if (!state.settings.reminderEnabled) return '目前狀態：未開啟';
+  if (!status) return '目前狀態：已開啟（無法讀取原生排程狀態）';
+  if (!status.permissionGranted) return '目前狀態：已開啟，但通知權限未允許，不會跳通知。請按「允許通知權限」或到系統設定開啟。';
+  const next = status.nextTriggerMs
+    ? new Date(status.nextTriggerMs)
+    : nextReminderDate(state.settings.reminderTime);
+  const when = `${next.getMonth() + 1}/${next.getDate()} ${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
+  return `目前狀態：已開啟，下次提醒 ${when}${status.exactAlarm ? '' : '（精確鬧鐘未允許，可能延遲幾分鐘）'}`;
+}
+function reminderPanelHtml() {
+  const enabled = !!state.settings.reminderEnabled;
+  const toggle = `<label class="option-row">
+      <input type="checkbox" id="reminderEnabled" ${enabled ? 'checked' : ''}>
+      <span style="display:block"><strong>每日定時提醒</strong>
+      <span>每天在設定時間提醒簽到、匯入照片與複習。</span></span></label>`;
+  const timeRow = `<div class="row"><label class="muted" style="font-size:.92rem">提醒時間
+      <input type="time" id="reminderTime" value="${state.settings.reminderTime}"></label>`;
+  if (hasNativeReminder()) {
+    const status = nativeReminderStatus();
+    return `<div class="panel"><h2 style="margin-top:0">每日簽到提醒</h2>
+    ${toggle}
+    ${timeRow}
+      <button class="btn" id="reminderTestBtn">發送測試通知</button></div>
+    <p class="muted small" id="reminderStatus">${esc(reminderStatusText(status))}</p>
+    <div class="row" id="reminderFixRow">
+      ${status && enabled && !status.permissionGranted
+        ? '<button class="btn primary" id="reminderPermBtn">允許通知權限</button>' : ''}
+      ${status && enabled && !status.exactAlarm
+        ? '<button class="btn" id="reminderExactBtn">開啟精確鬧鐘設定</button>' : ''}
+    </div>
+    <p class="muted small">Android 版用系統定時通知，App 關閉、手機重開機後都會照常提醒，
+    通知內容會列出當天的科目。若通知沒跳出來，請到手機設定把本 App 的電池用量設為「不受限制」
+    （三星裝置：設定 → 應用程式 → 課照整理 → 電池 → 不受限制）。</p>
+  </div>`;
+  }
+  return `<div class="panel"><h2 style="margin-top:0">每日簽到提醒</h2>
+    ${toggle}
+    ${timeRow}
+      <button class="btn" id="notifyPermBtn">開啟瀏覽器通知</button>
+      <button class="btn" id="icsBtn">匯出每日提醒（.ics 行事曆）</button></div>
+    <p class="muted small">網頁版限制：沒有伺服器的網頁／PWA，<strong>無法保證</strong>頁面關閉時還能跳通知，
+    瀏覽器通知只在頁面開著時有效；想要關掉 App 也能定時提醒，請改用 Android 版（原生定時通知），
+    或匯出 .ics 加入手機行事曆。</p>
+  </div>`;
+}
+function refreshReminderPanel() {
+  const el = document.querySelector('#reminderStatus');
+  if (el) el.textContent = reminderStatusText(nativeReminderStatus());
+}
+window.__reminderStatusChanged = () => { if (ui.view === 'settings') render(); };
+window.__nativeOpenView = view => { if (view === 'today') navigate('today'); };
+
 // ---------- 設定 ----------
 function settingsHtml() {
   const q = state.settings.quality;
@@ -695,14 +774,7 @@ function settingsHtml() {
     <p class="muted small">只影響之後匯入的照片。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
     <div class="kv"><span>本機儲存用量</span><strong id="storageUsage">計算中…</strong></div>
   </div>
-  <div class="panel"><h2 style="margin-top:0">每日簽到提醒</h2>
-    <div class="row"><label class="muted" style="font-size:.92rem">提醒時間 <input type="time" id="reminderTime" value="${state.settings.reminderTime}"></label>
-      <button class="btn" id="notifyPermBtn">開啟瀏覽器通知</button>
-      <button class="btn" id="icsBtn">匯出每日提醒（.ics 行事曆）</button></div>
-    <p class="muted small">誠實說明：沒有伺服器的網頁／PWA，<strong>無法保證</strong> App 關閉時還能推播通知。
-    瀏覽器通知只在 App 開著時有效；想要可靠的每日提醒，請匯出 .ics 加入手機行事曆。
-    未來 Android 版會支援真正的本機通知。</p>
-  </div>
+  ${reminderPanelHtml()}
   <div class="panel"><h2 style="margin-top:0">完整備份／還原</h2>
     <p class="muted small">把<strong>全部學期、課表、科目、設定與照片原圖</strong>打包成單一備份檔，
     換手機或資料遺失時可完整還原。目前共 ${photos.length} 張照片（約 ${fmtBytes(photos.reduce((n, p) => n + (p.blob?.size || 0), 0))}）、${state.semesters.length} 個學期。</p>
@@ -731,6 +803,7 @@ function settingsHtml() {
     <ul class="small muted" style="margin:.3rem 0 .6rem;padding-left:1.2rem;line-height:1.7">
       <li>照片和影片（讀取）：只在你按「一鍵匯入上課照片」時，用來掃描相機相簿、比對拍攝時間與課表；比對在本機進行。</li>
       <li>網路：只用於你主動用圖片匯入課表時，第一次下載 OCR 辨識引擎（之後離線可用，辨識在本機進行）；網頁版另外包含瀏覽器載入本頁本身。</li>
+      <li>通知：只在你開啟「每日簽到提醒」時，用來每天定時跳簽到通知；排程在本機，不經伺服器。</li>
       <li>不要求相機、麥克風、位置、聯絡人等其他權限。</li>
     </ul>
     <p class="small"><strong>程式碼公開：</strong>本 App 程式碼公開在 GitHub，任何人都可以檢視它如何處理你的照片：
@@ -829,13 +902,44 @@ function bindSettings() {
     const mb = n => (n / 1048576).toFixed(1);
     el.textContent = `已用約 ${mb(est.usage || 0)} MB / 可用約 ${mb(est.quota)} MB`;
   });
-  $('#reminderTime').onchange = async e => { state.settings.reminderTime = e.target.value; await saveState(); toast('提醒時間已儲存'); };
-  $('#notifyPermBtn').onclick = async () => {
+  const reminderToggle = $('#reminderEnabled');
+  if (reminderToggle) reminderToggle.onchange = async e => {
+    state.settings.reminderEnabled = e.target.checked;
+    await saveState();
+    if (hasNativeReminder()) {
+      syncNativeReminder(e.target.checked); // 開啟時才請求通知權限
+      toast(e.target.checked ? '每日提醒已開啟' : '每日提醒已關閉');
+      render();
+    } else {
+      toast(e.target.checked ? '每日提醒已開啟（網頁版需頁面開著）' : '每日提醒已關閉');
+    }
+  };
+  $('#reminderTime').onchange = async e => {
+    if (!e.target.value) return;
+    state.settings.reminderTime = e.target.value;
+    await saveState();
+    syncNativeReminder(false);
+    toast(`提醒時間已儲存：每天 ${e.target.value}`);
+    if (hasNativeReminder()) render();
+  };
+  const reminderTestBtn = $('#reminderTestBtn');
+  if (reminderTestBtn) reminderTestBtn.onclick = () => {
+    syncNativeReminder(false);
+    const r = AndroidBridge.testNotification();
+    toast(r === 'sent' ? '測試通知已發送，看通知欄' : '請先允許通知權限');
+  };
+  const reminderPermBtn = $('#reminderPermBtn');
+  if (reminderPermBtn) reminderPermBtn.onclick = () => syncNativeReminder(true);
+  const reminderExactBtn = $('#reminderExactBtn');
+  if (reminderExactBtn) reminderExactBtn.onclick = () => AndroidBridge.openExactAlarmSettings();
+  const notifyPermBtn = $('#notifyPermBtn');
+  if (notifyPermBtn) notifyPermBtn.onclick = async () => {
     if (!('Notification' in window)) return toast('此瀏覽器不支援通知，請改用 .ics 行事曆提醒');
     const perm = await Notification.requestPermission();
-    toast(perm === 'granted' ? '通知已開啟（App 開著時有效）' : '通知未開啟，可改用 .ics 行事曆提醒');
+    toast(perm === 'granted' ? '通知已開啟（頁面開著時有效）' : '通知未開啟，可改用 .ics 行事曆提醒');
   };
-  $('#icsBtn').onclick = exportReminderIcs;
+  const icsBtn = $('#icsBtn');
+  if (icsBtn) icsBtn.onclick = exportReminderIcs;
   $('#backupExportBtn').onclick = exportBackupFlow;
   $('#backupRestoreBtn').onclick = () => $('#backupInput').click();
   $('#exportConfigBtn').onclick = () => {
@@ -853,7 +957,7 @@ function bindSettings() {
     photos = []; urlCache.clear();
     state = { semesters: [{ id: 'semester-1', name: '本學期', subjects: [], slots: [], importedMediaIds: [] }],
       currentSemesterId: 'semester-1', subjects: [], slots: [], importedMediaIds: [],
-      checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', onboarded: true, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } } };
+      checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: true, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } } };
     loadSemesterMirrors();
     await saveState(); toast('已清空'); navigate('home');
   };
@@ -2257,8 +2361,9 @@ function onboarding() {
   root.querySelector('[data-act=skip]').onclick = () => done();
 }
 
-// ---------- 每日提醒（App 開著時的最佳努力通知） ----------
+// ---------- 每日提醒（網頁版：頁面開著時的最佳努力通知；Android 版走原生排程） ----------
 setInterval(() => {
+  if (hasNativeReminder() || !state.settings.reminderEnabled) return;
   const now = new Date();
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const todayKey = localDateKey(now);
@@ -2287,7 +2392,14 @@ async function init() {
   for (const changed of assigned.changed) await db.photoPut(changed);
   if (saved && !saved.semesters) await saveState(); // 寫回遷移後的結構
   if (db.usingMemoryFallback) $('#memoryNotice').hidden = false;
+  syncNativeReminder(false); // 更新整週通知內文並重排（不請求權限）
   navigate('home');
+  if (hasNativeReminder()) {
+    try {
+      const view = AndroidBridge.consumeOpenView();
+      if (view === 'today') navigate('today');
+    } catch { /* 舊版外殼無此方法 */ }
+  }
   if (!state.settings.onboarded && !state.subjects.length) onboarding();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

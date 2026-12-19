@@ -474,3 +474,40 @@ test('設定 JSON v2 涵蓋學期；舊版 JSON 匯入相容', () => {
   assert.equal(legacy.subjects[0].name, '英語文');
   assert.deepEqual(legacy.importedMediaIds, ['5']);
 });
+
+// ---------- 每日簽到提醒 ----------
+import { parseReminderTime, nextReminderDate, reminderBodyForWeekday, reminderBodiesByWeekday } from '../js/core.js';
+
+test('提醒時間解析', () => {
+  assert.deepEqual(parseReminderTime('20:00'), { hour: 20, minute: 0 });
+  assert.deepEqual(parseReminderTime('7:05'), { hour: 7, minute: 5 });
+  assert.equal(parseReminderTime('24:00'), null);
+  assert.equal(parseReminderTime(''), null);
+  assert.equal(parseReminderTime('abc'), null);
+});
+
+test('下次提醒：今天還沒到用今天，到了排明天', () => {
+  const before = new Date(2026, 11, 21, 19, 59, 0);
+  assert.equal(nextReminderDate('20:00', before).getTime(), new Date(2026, 11, 21, 20, 0, 0).getTime());
+  const exact = new Date(2026, 11, 21, 20, 0, 0);
+  assert.equal(nextReminderDate('20:00', exact).getTime(), new Date(2026, 11, 22, 20, 0, 0).getTime());
+  const after = new Date(2026, 11, 21, 23, 30, 0);
+  assert.equal(nextReminderDate('07:30', after).getTime(), new Date(2026, 11, 22, 7, 30, 0).getTime());
+  // 跨月
+  const monthEnd = new Date(2026, 11, 31, 21, 0, 0);
+  assert.equal(nextReminderDate('20:00', monthEnd).getTime(), new Date(2027, 0, 1, 20, 0, 0).getTime());
+  // 不合法時間退回 20:00
+  assert.equal(nextReminderDate('xx', before).getTime(), new Date(2026, 11, 21, 20, 0, 0).getTime());
+});
+
+test('提醒內文：依當天科目去重排序，沒課用通用文案', () => {
+  const names = { math: '數學', labA: '程控實習', labB: '電子實習', eng: '英語文' };
+  assert.equal(reminderBodyForWeekday(slots, names, 1),
+    '今天有數學、程控實習、電子實習，匯入今天拍的課堂照片，順便複習重點吧！');
+  assert.equal(reminderBodyForWeekday(slots, names, 2),
+    '今天有英語文，匯入今天拍的課堂照片，順便複習重點吧！');
+  assert.equal(reminderBodyForWeekday(slots, names, 7),
+    '匯入今天拍的課堂照片，順便複習重點吧！');
+  const week = reminderBodiesByWeekday(slots, names);
+  assert.deepEqual(Object.keys(week), ['1', '2', '3', '4', '5', '6', '7']);
+});

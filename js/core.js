@@ -563,3 +563,45 @@ export function isAllSelected(selected, list) {
   const ids = (list || []).filter(p => p && p.id != null).map(p => p.id);
   return ids.length > 0 && ids.every(id => selected && selected.has(id));
 }
+
+// ---------- 每日簽到提醒 ----------
+/** 解析 "HH:MM" 提醒時間；不合法回傳 null。 */
+export function parseReminderTime(value) {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(value || '').trim());
+  if (!m) return null;
+  return { hour: Number(m[1]), minute: Number(m[2]) };
+}
+/**
+ * 下一次提醒時間：今天的時間還沒到就今天，到了（含剛好）就明天。
+ * time 不合法時用預設 20:00。回傳 Date。
+ */
+export function nextReminderDate(time, now = new Date()) {
+  const t = parseReminderTime(time) || { hour: 20, minute: 0 };
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), t.hour, t.minute, 0, 0);
+  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+  return next;
+}
+/**
+ * 某星期（1=週一…7=週日）的通知內文：列出當天科目（依上課順序去重）。
+ * subjectsById: {id: name}。沒課或沒科目時用通用文案。
+ */
+export function reminderBodyForWeekday(slots, subjectsById, weekday) {
+  const names = [];
+  const todays = (slots || []).filter(s => s && s.weekday === weekday)
+    .sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  for (const slot of todays) {
+    for (const id of slot.subjectIds || []) {
+      const name = subjectsById && subjectsById[id];
+      if (name && !names.includes(name)) names.push(name);
+    }
+  }
+  if (!names.length) return '匯入今天拍的課堂照片，順便複習重點吧！';
+  const list = names.length > 4 ? `${names.slice(0, 4).join('、')}等 ${names.length} 科` : names.join('、');
+  return `今天有${list}，匯入今天拍的課堂照片，順便複習重點吧！`;
+}
+/** 整週通知內文 {1..7: text}，傳給原生端依星期取用，避免隔天文案過期。 */
+export function reminderBodiesByWeekday(slots, subjectsById) {
+  const out = {};
+  for (let wd = 1; wd <= 7; wd++) out[wd] = reminderBodyForWeekday(slots, subjectsById, wd);
+  return out;
+}

@@ -11,6 +11,7 @@ import android.os.Build;
 import android.provider.MediaStore;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.Settings;
 import android.os.Bundle;
 import android.util.Base64;
 import android.view.View;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_CREATE_DOCUMENT = 1002;
     private static final int REQ_MEDIA_PERMISSION = 1003;
+    private static final int REQ_NOTIFICATION_PERMISSION = 1004;
     private static final int SCAN_LIMIT = 5000;
 
     private WebView webView;
@@ -61,6 +63,8 @@ public class MainActivity extends Activity {
     private boolean pendingChunkedExport = false;
     private OutputStream exportStream;
     private long pendingScanStartMs = 0; // one-tap import date-range start (0 = all)
+    private String pendingReminderAction = null; // "enable" | "test" awaiting permission
+    private String pendingOpenView = null; // deep link from notification tap
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -204,6 +208,10 @@ public class MainActivity extends Activity {
             }
         });
 
+        if (getIntent() != null) pendingOpenView = getIntent().getStringExtra("open_view");
+        // Re-arm the daily reminder in case the alarm was lost (force-stop, OEM cleanup).
+        ReminderHelper.reschedule(this);
+
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
@@ -339,6 +347,75 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        /**
+         * Daily reminder sync from JS. bodiesJson maps JS weekday (1=Mon..7=Sun)
+         * to notification body text. requestPermission=true only on explicit
+         * user action (toggle on), never on app-start sync.
+         * Returns status JSON string.
+         */
+        @JavascriptInterface
+        public String setDailyReminder(boolean enabled, String time, String bodiesJson,
+                                       boolean requestPermission) {
+            ReminderHelper.applySettings(MainActivity.this, enabled, time, bodiesJson);
+            if (enabled && requestPermission
+                    && !ReminderHelper.hasNotificationPermission(MainActivity.this)) {
+                runOnUiThread(() -> requestNotificationPermission("enable"));
+            }
+            return ReminderHelper.statusJson(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public String getReminderStatus() {
+            return ReminderHelper.statusJson(MainActivity.this).toString();
+        }
+
+        /** Immediate test notification; asks permission first when needed. */
+        @JavascriptInterface
+        public String testNotification() {
+            if (ReminderHelper.hasNotificationPermission(MainActivity.this)) {
+                ReminderHelper.showNotification(MainActivity.this, true);
+                return "sent";
+            }
+            runOnUiThread(() -> requestNotificationPermission("test"));
+            return "permission";
+        }
+
+        /** Open system exact-alarm grant page (Android 12+). */
+        @JavascriptInterface
+        public void openExactAlarmSettings() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT < 31) return;
+                try {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(MainActivity.this, "請到系統設定開啟「鬧鐘與提醒」權限",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        /** Open this app's system settings (notification permission recovery). */
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (ActivityNotFoundException ignored) { }
+            });
+        }
+
+        /** View requested by notification tap (consumed once), "" when none. */
+        @JavascriptInterface
+        public String consumeOpenView() {
+            String view = pendingOpenView;
+            pendingOpenView = null;
+            return view == null ? "" : view;
+        }
     }
 
     private boolean hasFullMediaAccess() {
@@ -356,10 +433,48 @@ public class MainActivity extends Activity {
                         == PackageManager.PERMISSION_GRANTED;
     }
 
+    private void requestNotificationPermission(String action) {
+        pendingReminderAction = action;
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_NOTIFICATION_PERMISSION);
+        }
+    }
+
+    private void notifyJsReminderStatus() {
+        if (webView == null) return;
+        String json = ReminderHelper.statusJson(this).toString();
+        webView.evaluateJavascript(
+                "window.__reminderStatusChanged && window.__reminderStatusChanged("
+                        + JSONObject.quote(json) + ")", null);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String view = intent != null ? intent.getStringExtra("open_view") : null;
+        if (view != null && webView != null) {
+            webView.evaluateJavascript(
+                    "window.__nativeOpenView && window.__nativeOpenView("
+                            + JSONObject.quote(view) + ")", null);
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIFICATION_PERMISSION) {
+            String action = pendingReminderAction;
+            pendingReminderAction = null;
+            if (ReminderHelper.hasNotificationPermission(this)) {
+                ReminderHelper.reschedule(this);
+                if ("test".equals(action)) ReminderHelper.showNotification(this, true);
+            }
+            notifyJsReminderStatus();
+            return;
+        }
         if (requestCode != REQ_MEDIA_PERMISSION) return;
         if (hasFullMediaAccess() || hasPartialMediaAccess()) {
             scanMediaStoreAsync(pendingScanStartMs);
