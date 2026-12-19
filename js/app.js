@@ -10,10 +10,14 @@ import {
 } from './core.js';
 import * as db from './db.js';
 import {
+  buildZipBlob, parseZip, isEncryptedBackup, encryptBackupBlob, decryptBackupBlob,
+  buildBackupData, validateBackupData, planMergeRestore, planOverwriteRestore,
+} from './backup.js';
+import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整' };
@@ -699,13 +703,23 @@ function settingsHtml() {
     瀏覽器通知只在 App 開著時有效；想要可靠的每日提醒，請匯出 .ics 加入手機行事曆。
     未來 Android 版會支援真正的本機通知。</p>
   </div>
-  <div class="panel"><h2 style="margin-top:0">備份與資料</h2>
+  <div class="panel"><h2 style="margin-top:0">完整備份／還原</h2>
+    <p class="muted small">把<strong>全部學期、課表、科目、設定與照片原圖</strong>打包成單一備份檔，
+    換手機或資料遺失時可完整還原。目前共 ${photos.length} 張照片（約 ${fmtBytes(photos.reduce((n, p) => n + (p.blob?.size || 0), 0))}）、${state.semesters.length} 個學期。</p>
+    <div class="row">
+      <button class="btn primary" id="backupExportBtn">匯出完整備份</button>
+      <button class="btn" id="backupRestoreBtn">從備份還原</button>
+    </div>
+    <p class="muted small">⚠️ 備份檔含你的全部照片，請妥善保管，不要傳給不信任的人。
+    匯出時可勾選密碼加密（AES-256），但忘記密碼將無法還原。</p>
+  </div>
+  <div class="panel"><h2 style="margin-top:0">設定備份與資料</h2>
     <div class="row">
       <button class="btn" id="exportConfigBtn">匯出設定 JSON（不含照片）</button>
       <button class="btn" id="importConfigBtn">匯入設定 JSON</button>
       <button class="btn" id="clearOcrBtn">清除 OCR 模型快取（省空間）</button>
     </div>
-    <p class="muted small">照片與課表只存在這台裝置。清除瀏覽器網站資料會一併刪掉，請定期匯出設定備份。</p>
+    <p class="muted small">照片與課表只存在這台裝置。清除瀏覽器網站資料會一併刪掉，請定期做完整備份。</p>
     <button class="btn danger" id="clearAllBtn">清空全部本機資料</button>
   </div>
   <div class="panel"><h2 style="margin-top:0">安全與隱私</h2>
@@ -822,6 +836,8 @@ function bindSettings() {
     toast(perm === 'granted' ? '通知已開啟（App 開著時有效）' : '通知未開啟，可改用 .ics 行事曆提醒');
   };
   $('#icsBtn').onclick = exportReminderIcs;
+  $('#backupExportBtn').onclick = exportBackupFlow;
+  $('#backupRestoreBtn').onclick = () => $('#backupInput').click();
   $('#exportConfigBtn').onclick = () => {
     syncSemesterMirrors();
     download('class-photo-organizer-config.json', JSON.stringify(buildConfigExport(state), null, 2), 'application/json');
@@ -847,6 +863,18 @@ function download(filename, content, type) {
   a.href = URL.createObjectURL(new Blob([content], { type }));
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function downloadBlob(filename, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 function exportReminderIcs() {
   const [h, m] = (state.settings.reminderTime || '20:00').split(':');
@@ -1509,9 +1537,9 @@ async function hashBuffer(buffer, fallbackMeta) {
   return fallbackFingerprint(fallbackMeta.name, fallbackMeta.size, fallbackMeta.lastModified);
 }
 
-/** 舊照片補算 hash 並回存；onProgress(done,total) 可選。 */
-async function ensurePhotoHashes(onProgress = null) {
-  const missing = semPhotos().filter(p => !p.hash && p.blob);
+/** 舊照片補算 hash 並回存；list 預設目前學期，備份/還原傳全部照片。 */
+async function ensurePhotoHashes(onProgress = null, list = null) {
+  const missing = (list || semPhotos()).filter(p => !p.hash && p.blob);
   for (let i = 0; i < missing.length; i++) {
     const p = missing[i];
     try {
@@ -1570,6 +1598,249 @@ async function duplicateCleanup() {
     toast(`已刪除 ${removable} 張重複副本，保留 ${groups.length} 張`);
     render();
   };
+}
+
+// ---------- 完整備份 / 還原 ----------
+function backupFilename(encrypted, date = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
+  return `課照整理備份-${stamp}.zip${encrypted ? '.enc' : ''}`;
+}
+
+function exportBackupFlow() {
+  syncSemesterMirrors();
+  const totalBytes = photos.reduce((n, p) => n + (p.blob?.size || 0), 0);
+  const { root, close } = openModal(`<h2>匯出完整備份</h2>
+    <div class="kv"><span>學期</span><strong>${state.semesters.length} 個（${esc(state.semesters.map(s => s.name).join('、'))}）</strong></div>
+    <div class="kv"><span>照片</span><strong>${photos.length} 張</strong></div>
+    <div class="kv"><span>預估大小</span><strong>約 ${fmtBytes(totalBytes)}</strong></div>
+    <p class="muted small">備份包含全部學期、課表、科目、別名、設定、簽到與照片原圖（縮圖不備份，還原時自動重產）。
+    格式為標準 ZIP，之後可用本 App 還原。</p>
+    <p class="muted small">⚠️ 備份檔含你的全部照片，請妥善保管，不要傳給不信任的人。</p>
+    <label class="check-row"><input type="checkbox" id="bkEncrypt">
+      <span>密碼加密備份（AES-256）<span class="muted small" style="display:block">忘記密碼將無法還原，沒有找回方式。</span></span></label>
+    <div id="bkPwFields" hidden>
+      <div class="field"><label>備份密碼（至少 6 個字元）</label>
+        <input type="password" id="bkPw1" autocomplete="new-password"></div>
+      <div class="field"><label>再輸入一次密碼</label>
+        <input type="password" id="bkPw2" autocomplete="new-password"></div>
+      ${totalBytes > 200 * 1048576 ? '<p class="muted small">照片量較大，加密時需要把整份備份讀入記憶體，可能需要一點時間。</p>' : ''}
+    </div>
+    <div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">開始備份</button></div>`);
+  const encCheck = root.querySelector('#bkEncrypt');
+  encCheck.onchange = () => { root.querySelector('#bkPwFields').hidden = !encCheck.checked; };
+  root.querySelector('[data-act=cancel]').onclick = close;
+  root.querySelector('[data-act=ok]').onclick = async () => {
+    const encrypted = encCheck.checked;
+    let password = '';
+    if (encrypted) {
+      password = root.querySelector('#bkPw1').value;
+      if (password.length < 6) return toast('密碼至少 6 個字元');
+      if (password !== root.querySelector('#bkPw2').value) return toast('兩次密碼不一致');
+    }
+    close();
+    const { root: pr, close: pc } = openModal(`<h2>打包備份中…</h2>
+      <div class="progress"><i id="bkBar" style="width:0%"></i></div><p class="small" id="bkStatus"></p>
+      <p class="muted small">打包完成後會跳出儲存位置選擇（Android 版）或直接下載（網頁版）。</p>`);
+    const bar = pr.querySelector('#bkBar'), status = pr.querySelector('#bkStatus');
+    try {
+      await ensurePhotoHashes((done, total) => {
+        status.textContent = `補算照片雜湊中… ${done} / ${total}`;
+      }, photos);
+      syncSemesterMirrors();
+      const { manifest, data } = buildBackupData({ state, photos, appVersion: APP_VERSION });
+      const byId = new Map(photos.map(p => [p.id, p]));
+      const entries = [
+        { name: 'manifest.json', bytes: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) },
+        { name: 'data.json', bytes: new TextEncoder().encode(JSON.stringify(data)) },
+        ...data.photos.map(m => ({ name: m.entry, blob: byId.get(m.id).blob })),
+      ];
+      let blob = await buildZipBlob(entries, {
+        onProgress: (done, total) => {
+          bar.style.width = `${Math.round((done / total) * 100)}%`;
+          status.textContent = `打包照片中… ${Math.max(0, done - 2)} / ${photos.length} 張`;
+        },
+      });
+      if (encrypted) {
+        status.textContent = '加密中…';
+        blob = await encryptBackupBlob(blob, password);
+      }
+      const filename = backupFilename(encrypted);
+      pc();
+      downloadBlob(filename, blob);
+      toast(`備份完成：${filename}（${fmtBytes(blob.size)}）`);
+    } catch (err) {
+      pc();
+      toast(`備份失敗：${err.message || err}`);
+    }
+  };
+}
+
+async function restoreBackupFlow(file) {
+  const { root: lr, close: lc } = openModal(`<h2>讀取備份中…</h2>
+    <p class="small">${esc(file.name)}（${fmtBytes(file.size)}）</p>`);
+  let zipBlob = file;
+  try {
+    if (await isEncryptedBackup(file)) {
+      lc();
+      const password = await passwordModal('這是加密備份，請輸入備份密碼');
+      if (password === null) return;
+      zipBlob = await decryptBackupBlob(file, password);
+    }
+    const zip = await parseZip(zipBlob);
+    if (!zip.entries.has('manifest.json') || !zip.entries.has('data.json')) {
+      throw new Error('備份缺少 manifest.json / data.json，不是完整的課照整理備份');
+    }
+    const manifest = JSON.parse(await zip.readText('manifest.json'));
+    const backup = validateBackupData(JSON.parse(await zip.readText('data.json')));
+    lc();
+    restorePreviewModal(zip, manifest, backup, file);
+  } catch (err) {
+    lc();
+    const { root, close } = openModal(`<h2>無法還原</h2>
+      <p>${esc(err.message || String(err))}</p>
+      <p class="muted small">請確認選的是課照整理的完整備份檔（.zip 或 .zip.enc），且檔案沒有損壞。</p>
+      <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
+    root.querySelector('[data-act=ok]').onclick = close;
+  }
+}
+
+function passwordModal(title) {
+  return new Promise(resolve => {
+    const { root, close } = openModal(`<h2>輸入密碼</h2><p class="small">${esc(title)}</p>
+      <div class="field"><label>備份密碼</label>
+        <input type="password" id="restorePw" autocomplete="current-password"></div>
+      <div class="actions"><button class="btn" data-act="cancel">取消</button>
+      <button class="btn primary" data-act="ok">解密</button></div>`);
+    root.querySelector('[data-act=cancel]').onclick = () => { close(); resolve(null); };
+    root.querySelector('[data-act=ok]').onclick = () => {
+      const pw = root.querySelector('#restorePw').value;
+      close(); resolve(pw);
+    };
+  });
+}
+
+function restorePreviewModal(zip, manifest, backup, file) {
+  const exportedAt = manifest.exportedAt ? fmtDateTime(Date.parse(manifest.exportedAt)) : '未知';
+  const { root, close } = openModal(`<h2>還原備份</h2>
+    <div class="kv"><span>備份檔案</span><strong>${esc(file.name)}</strong></div>
+    <div class="kv"><span>備份時間</span><strong>${exportedAt}</strong></div>
+    <div class="kv"><span>備份 App 版本</span><strong>v${esc(manifest.appVersion || backup.appVersion || '?')}</strong></div>
+    <div class="kv"><span>學期</span><strong>${backup.semesters.length} 個（${esc(backup.semesters.map(s => s.name).join('、'))}）</strong></div>
+    <div class="kv"><span>照片</span><strong>${backup.photos.length} 張（約 ${fmtBytes(manifest.photoBytes || 0)}）</strong></div>
+    <label class="option-row"><input type="radio" name="restoreMode" value="merge" checked>
+      <span style="display:block"><strong>合併還原（建議）</strong>
+      <span>同名學期合併、不同名新增；同內容照片自動跳過，星號與備註取聯集。本機現有資料保留。</span></span></label>
+    <label class="option-row"><input type="radio" name="restoreMode" value="overwrite">
+      <span style="display:block"><strong>覆蓋還原</strong>
+      <span>清空本機全部資料（目前 ${photos.length} 張照片、${state.semesters.length} 個學期）後，完全換成備份內容。無法復原。</span></span></label>
+    <div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">開始還原</button></div>`);
+  root.querySelector('[data-act=cancel]').onclick = close;
+  root.querySelector('[data-act=ok]').onclick = async () => {
+    const mode = root.querySelector('input[name=restoreMode]:checked').value;
+    if (mode === 'overwrite') {
+      const ok = await confirmModal('覆蓋還原',
+        `將刪除本機現有 <strong>${photos.length} 張照片</strong>與 ${state.semesters.length} 個學期的全部資料，
+         換成備份的 ${backup.photos.length} 張照片。<strong>無法復原</strong>，確定嗎？`, '確定覆蓋');
+      if (!ok) return;
+    }
+    close();
+    await runRestore(zip, backup, mode);
+  };
+}
+
+async function runRestore(zip, backup, mode) {
+  const { root, close } = openModal(`<h2>還原中…</h2>
+    <div class="progress"><i id="rsBar" style="width:0%"></i></div><p class="small" id="rsStatus"></p>`);
+  const bar = root.querySelector('#rsBar'), status = root.querySelector('#rsStatus');
+  let added = 0, skipped = 0, failed = 0, addedSemesters = [];
+  try {
+    let plan;
+    if (mode === 'overwrite') {
+      plan = planOverwriteRestore(backup);
+      addedSemesters = backup.semesters.map(s => s.name);
+    } else {
+      status.textContent = '比對既有照片中…';
+      await ensurePhotoHashes(null, photos);
+      syncSemesterMirrors();
+      plan = planMergeRestore(
+        { semesters: state.semesters, aliases: state.aliases, checkins: state.checkins },
+        backup, photos, uid);
+      addedSemesters = plan.addedSemesters;
+    }
+    const total = plan.photoPlan.length;
+    const newPhotos = [];
+    for (let i = 0; i < total; i++) {
+      const item = plan.photoPlan[i];
+      bar.style.width = `${total ? Math.round(((i + 1) / total) * 100) : 100}%`;
+      status.textContent = `還原照片中… ${i + 1} / ${total}`;
+      if (item.action === 'skip') {
+        skipped++;
+        const existing = photos.find(p => p.id === item.existingId);
+        if (existing) { Object.assign(existing, item.merged); await db.photoPut(existing); }
+        continue;
+      }
+      try {
+        const blob = await zip.readBlob(item.meta.entry, item.meta.mime || 'image/jpeg');
+        let thumbBlob = null;
+        try { thumbBlob = await resizeBlob(blob, 360, 0.8); } catch { thumbBlob = null; }
+        const photo = {
+          id: item.photo.id, blob, thumbBlob,
+          name: item.meta.name || '', hash: item.meta.hash || null,
+          size: blob.size, lastModified: item.meta.lastModified ?? item.meta.captureTime,
+          importedAt: item.meta.importedAt ?? Date.now(),
+          mediaId: item.meta.mediaId ?? null,
+          semesterId: item.photo.semesterId,
+          captureTime: item.meta.captureTime, source: item.meta.source || 'file',
+          subjectIds: item.photo.subjectIds || [],
+          primarySubjectId: item.photo.primarySubjectId ?? null,
+          manualOverride: !!item.meta.manualOverride,
+          starred: !!item.meta.starred, note: item.meta.note || '',
+        };
+        newPhotos.push(photo);
+      } catch { failed++; }
+    }
+    if (mode === 'overwrite') {
+      await db.clearAllData();
+      photos = [];
+      urlCache.clear();
+      state = {
+        ...state,
+        semesters: plan.semesters, currentSemesterId: plan.currentSemesterId,
+        aliases: plan.aliases, checkins: plan.checkins,
+        settings: { ...state.settings, ...plan.settings },
+      };
+    } else {
+      state.semesters = plan.semesters;
+      state.aliases = plan.aliases;
+      state.checkins = plan.checkins;
+      if (!state.semesters.some(s => s.id === state.currentSemesterId)) {
+        state.currentSemesterId = state.semesters[0].id;
+      }
+    }
+    for (const photo of newPhotos) {
+      try { await db.photoPut(photo); photos.push(photo); added++; }
+      catch { failed++; }
+    }
+    loadSemesterMirrors();
+    await saveState();
+    close();
+    const { root: r2, close: c2 } = openModal(`<h2>還原完成</h2>
+      <div class="kv"><span>新增照片</span><strong>${added} 張</strong></div>
+      <div class="kv"><span>跳過重複</span><strong>${skipped} 張</strong></div>
+      ${addedSemesters.length ? `<div class="kv"><span>${mode === 'overwrite' ? '學期' : '新增學期'}</span><strong>${esc(addedSemesters.join('、'))}</strong></div>` : ''}
+      ${failed ? `<div class="kv"><span>還原失敗</span><strong>${failed} 張</strong></div>
+        <p class="muted small">失敗多半是備份檔內照片損壞或儲存空間不足，其餘資料已還原。</p>` : ''}
+      <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
+    r2.querySelector('[data-act=ok]').onclick = c2;
+    navigate('home');
+  } catch (err) {
+    close();
+    toast(`還原失敗：${err.message || err}`);
+    render();
+  }
 }
 
 // ---------- 一鍵匯入上課照片（APK 原生掃相簿） ----------
@@ -2027,6 +2298,7 @@ $('#photoInput').onchange = e => { importPhotoFiles(e.target.files); e.target.va
 $('#scheduleImageInput').onchange = e => { if (e.target.files[0]) handleScheduleImage(e.target.files[0]); e.target.value = ''; };
 $('#scheduleFileInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
 $('#configInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
+$('#backupInput').onchange = e => { if (e.target.files[0]) restoreBackupFlow(e.target.files[0]); e.target.value = ''; };
 let dragDepth = 0;
 const isFileDrag = e => [...(e.dataTransfer?.types || [])].includes('Files');
 const canDrag = () => window.matchMedia('(pointer:fine)').matches;
