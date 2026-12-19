@@ -1,0 +1,14 @@
+{
+  "name": "課照整理 Class Photo Organizer",
+  "short_name": "課照整理",
+  "description": "依每週課表自動分類黑板與 PPT 照片，資料只存在你的裝置。",
+  "lang": "zh-Hant",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#f4f5fb",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

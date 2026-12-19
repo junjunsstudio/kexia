@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+*.local
+# 使用者真實資料（課表圖片、照片、匯出檔）永遠不進版控
+*.jpg
+*.jpeg
+*.png
+*.heic
+timetable*.csv
+*-config.json

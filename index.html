@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<meta name="description" content="依每週課表自動分類黑板與 PPT 照片，照片與課表只存在你的裝置，不上傳。">
+<title>課照整理 Class Photo Organizer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">📚</span>
+    <div><strong>課照整理</strong><small>依課表自動分類 · 本機優先</small></div>
+  </div>
+  <nav class="topnav" aria-label="主選單">
+    <button data-nav="home">科目</button>
+    <button data-nav="today">今日簽到</button>
+    <button data-nav="timetable">課表</button>
+    <button data-nav="starred">重點筆記</button>
+    <button data-nav="settings">設定</button>
+  </nav>
+  <button id="importPhotosBtn" class="btn primary">＋ 匯入照片</button>
+</header>
+
+<div id="memoryNotice" class="banner warn" hidden>
+  ⚠️ 此瀏覽器環境無法使用本機資料庫（IndexedDB），目前為<strong>記憶體暫存模式</strong>：重新整理後資料會消失。請改用一般瀏覽器分頁開啟。
+</div>
+<div id="dropHint" class="drop-hint" hidden>放開滑鼠，匯入這些照片</div>
+
+<main id="view" tabindex="-1"></main>
+
+<nav class="bottomnav" aria-label="主選單（手機）">
+  <button data-nav="home"><span aria-hidden="true">🗂️</span>科目</button>
+  <button data-nav="today"><span aria-hidden="true">🔥</span>簽到</button>
+  <button data-nav="timetable"><span aria-hidden="true">🗓️</span>課表</button>
+  <button data-nav="starred"><span aria-hidden="true">⭐</span>重點</button>
+  <button data-nav="settings"><span aria-hidden="true">⚙️</span>設定</button>
+</nav>
+
+<div id="modalRoot"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<input type="file" id="photoInput" accept="image/*" multiple hidden>
+<input type="file" id="scheduleImageInput" accept="image/*" hidden>
+<input type="file" id="scheduleFileInput" accept=".csv,.json,text/csv,application/json" hidden>
+<input type="file" id="configInput" accept=".json,application/json" hidden>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
