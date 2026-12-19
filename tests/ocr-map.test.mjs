@@ -60,10 +60,12 @@ test('科目字典：亂碼不硬湊科目', () => {
   assert.deepEqual(extractSubjects('科目名稱').subjects, []);
 });
 
-test('cleanCellText：低信心亂碼留空，高信心未知科目保留原文', () => {
-  assert.deepEqual(cleanCellText('林對BEE', 45).subjects, []);
-  assert.deepEqual(cleanCellText('振毅關記了E7F', 20).subjects, []);
-  assert.deepEqual(cleanCellText('h語文', 2).subjects, []);
+test('cleanCellText：有候選就預填最佳猜測標黃，不留空', () => {
+  // 字典外中文原文預填（標黃供核對），不再留空
+  assert.equal(cleanCellText('林對BEE', 45).uncertain, true);
+  assert.ok(cleanCellText('林對BEE', 45).subjects.length >= 1);
+  // 「語文」模糊猜國語文
+  assert.deepEqual(cleanCellText('h語文', 2).subjects, ['國語文']);
   const kept = cleanCellText('學校特色課程', 92);
   assert.deepEqual(kept.subjects, ['學校特色課程']);
   assert.equal(kept.uncertain, true);
@@ -87,4 +89,66 @@ test('detectGrid：合成課表格線（6 欄 × 8 節 + 午休列）', () => {
   assert.ok(Math.abs(grid.rows[0][0] - 240) <= 2);
   assert.ok(Math.abs(grid.rows[4][0] - 548) <= 2, '第5節應在午休列之後');
   assert.equal(detectGrid(new Uint8Array(W * H).fill(255), W, H), null);
+});
+
+import { solveHomography, applyHomography, warpPerspective } from '../js/ocr.js';
+
+test('cleanCellText：最佳猜測預填標黃，不輕易留空', () => {
+  // 字典模糊候選即使信心低也預填
+  const fuzzy = cleanCellText('數孳', 20);
+  assert.deepEqual(fuzzy.subjects, ['數學']);
+  assert.equal(fuzzy.uncertain, true);
+  // 字典外中文保留原文預填
+  const unknown = cleanCellText('學校特色課程', 30);
+  assert.deepEqual(unknown.subjects, ['學校特色課程']);
+  assert.equal(unknown.uncertain, true);
+  // 純亂碼/彙總表文字才留空
+  assert.deepEqual(cleanCellText('E7F123', 10).subjects, []);
+  assert.deepEqual(cleanCellText('科目名稱', 90).subjects, []);
+});
+
+test('homography：四角映射精確、內點合理', () => {
+  const src = [[0, 0], [100, 0], [100, 100], [0, 100]];
+  const dst = [[10, 5], [90, 15], [85, 95], [5, 85]];
+  const h = solveHomography(src, dst);
+  assert.ok(h);
+  src.forEach(([x, y], i) => {
+    const [u, v] = applyHomography(h, x, y);
+    assert.ok(Math.abs(u - dst[i][0]) < 1e-6 && Math.abs(v - dst[i][1]) < 1e-6);
+  });
+  const [cu, cv] = applyHomography(h, 50, 50);
+  assert.ok(cu > 40 && cu < 55 && cv > 42 && cv < 58);
+  assert.equal(solveHomography([[0,0],[0,0],[0,0],[0,0]], dst), null);
+});
+
+test('warpPerspective：斜四邊形拉正，內容落在正確位置', () => {
+  // 來源 100x100 白底，左上象限黑；取斜四邊形拉成 50x50
+  const W = 100, H = 100;
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let y = 0; y < 50; y++) for (let x = 0; x < 50; x++) {
+    const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = 0;
+  }
+  const corners = [[10, 5], [90, 15], [85, 95], [5, 85]];
+  const out = warpPerspective({ data, width: W, height: H }, corners, 50, 50);
+  const px = (x, y) => out.data[(y * 50 + x) * 4];
+  assert.ok(px(5, 5) < 80, '左上應為黑');
+  assert.ok(px(44, 44) > 180, '右下應為白');
+  assert.ok(px(44, 5) > 180, '右上應為白');
+});
+
+import { autoDetectTable } from '../js/ocr.js';
+
+test('autoDetectTable：合成課表圖自動找到範圍且驗證格線', () => {
+  // 900x1100 白底，內嵌課表：時間欄 + 6 欄 x 8 節（午休列）
+  const W = 900, H = 1100;
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const setPx = (x, y) => { const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = 0; };
+  const cols = [240, 335, 430, 525, 620, 715, 810];
+  const lines = [240, 306, 372, 438, 504, 548, 614, 680, 746, 812];
+  for (const x of [60, 150, ...cols]) for (let y = 100; y < 900; y++) setPx(x, y);
+  for (const y of [...lines, 110, 150, 195, 880]) for (let x = 55; x < 815; x++) setPx(x, y);
+  const r = autoDetectTable({ data, width: W, height: H });
+  assert.equal(r.validated, true);
+  assert.ok(r.corners[0][0] < 240 && r.corners[1][0] > 810, '範圍應涵蓋週一~週六欄');
+  assert.ok(r.corners[0][1] < 240 && r.corners[2][1] > 812, '範圍應涵蓋第1~8節');
 });

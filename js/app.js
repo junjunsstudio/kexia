@@ -6,7 +6,7 @@ import {
 } from './core.js';
 import * as db from './db.js';
 import {
-  createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache,
+  createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
@@ -718,7 +718,7 @@ function ocrExplainModal() {
   root.querySelector('[data-act=ok]').onclick = () => { close(); $('#scheduleImageInput').click(); };
 }
 
-/** 選好圖片後先裁切：只框住課表表格本體，辨識才不會被截圖雜訊干擾。 */
+/** 選好圖片後全自動：偵測課表四邊形 -> 透視拉正 -> OCR -> 整週表格確認。不用手動裁切。 */
 async function handleScheduleImage(file) {
   const bmp = await createImageBitmap(file).catch(() => null);
   if (!bmp) {
@@ -728,18 +728,67 @@ async function handleScheduleImage(file) {
     });
     return;
   }
-  const crop = await cropScheduleImage(file, bmp);
-  if (!crop) return; // 使用者取消
-  await recognizeSchedule(crop.canvas, crop.imageUrl);
+  const imageUrl = URL.createObjectURL(file);
+  const runWithCorners = async corners => {
+    const canvas = warpToCanvas(bmp, corners);
+    await recognizeSchedule(canvas, imageUrl, {
+      onAdjust: async () => {
+        const adjusted = await cropScheduleImage(file, bmp, corners);
+        if (adjusted) await runWithCorners(adjusted.corners);
+      },
+    });
+  };
+  // 自動偵測（在拉正/辨識的進度畫面之前先算，通常 1 秒內）
+  const src = bitmapToCanvas(bmp, 1600);
+  const sctx = src.getContext('2d', { willReadFrequently: true });
+  const det = autoDetectTable(sctx.getImageData(0, 0, src.width, src.height));
+  const scale = bmp.width / src.width;
+  const corners = det.corners.map(([x, y]) => [x * scale / bmp.width, y * scale / bmp.height]);
+  await runWithCorners(corners);
 }
 
-/** 裁切畫面：滑桿調整四邊，框外變暗即時預覽。回傳 {canvas, imageUrl} 或 null（取消）。 */
-function cropScheduleImage(file, bmp) {
+/** ImageBitmap -> canvas（寬度上限 maxW） */
+function bitmapToCanvas(bmp, maxW) {
+  const scale = Math.min(1, maxW / bmp.width);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/** 依四角（比例座標）透視拉正成矩形 canvas；輸出寬至少 1600px 確保每格像素足夠 */
+function warpToCanvas(bmp, corners) {
+  const W = bmp.width, H = bmp.height;
+  const srcScale = Math.min(1, 3200 / W);
+  const src = document.createElement('canvas');
+  src.width = Math.round(W * srcScale); src.height = Math.round(H * srcScale);
+  const sctx = src.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(bmp, 0, 0, src.width, src.height);
+  const px = corners.map(([x, y]) => [x * src.width, y * src.height]);
+  const edge = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const outW = Math.round(Math.min(2600, Math.max(1600, edge(px[0], px[1]), edge(px[3], px[2]))));
+  const outH = Math.round(Math.min(3400, Math.max(1000,
+    outW * Math.max(edge(px[0], px[3]), edge(px[1], px[2])) / Math.max(edge(px[0], px[1]), edge(px[3], px[2]), 1))));
+  const warped = warpPerspective(sctx.getImageData(0, 0, src.width, src.height), px, outW, outH);
+  const canvas = document.createElement('canvas');
+  canvas.width = outW; canvas.height = outH;
+  canvas.getContext('2d').putImageData(new ImageData(warped.data, outW, outH), 0, 0);
+  return canvas;
+}
+
+/**
+ * 手動調整四角（備援）：只有使用者在確認畫面點「辨識範圍不對？手動調整」才會出現。
+ * initialCorners 為自動偵測結果（比例座標）。回傳 {corners} 或 null（取消）。
+ */
+function cropScheduleImage(file, bmp, initialCorners = null) {
   return new Promise(resolve => {
     const W = bmp.width, H = bmp.height;
-    // 預設裁切：先試偵測格線推估表格範圍；偵測不到且像手機截圖（高瘦）就預裁上下
-    let def = { top: 0, bottom: 0, left: 0, right: 0 };
+    // 預設四角（比例座標 0~1，左上/右上/右下/左下）：先試偵測格線推估表格範圍
+    let corners = initialCorners ? initialCorners.map(p => [...p])
+      : [[0.02, 0.02], [0.98, 0.02], [0.98, 0.98], [0.02, 0.98]];
     try {
+      if (initialCorners) throw new Error('skip auto estimate');
       const scale = Math.min(1, 900 / W);
       const c = document.createElement('canvas');
       c.width = Math.round(W * scale); c.height = Math.round(H * scale);
@@ -748,60 +797,81 @@ function cropScheduleImage(file, bmp) {
       const grid = detectGrid(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height, true);
       if (grid) {
         const colW = grid.cols[1] - grid.cols[0];
-        def = {
-          left: Math.max(0, (grid.cols[0] - colW * 1.05) / c.width * 100),
-          right: Math.max(0, (1 - (grid.cols[6] + colW * 0.15) / c.width) * 100),
-          top: Math.max(0, (grid.rows[0][0] / c.height - 0.14) * 100),
-          bottom: Math.max(0, (1 - (grid.rows[7][1] / c.height + 0.02)) * 100),
-        };
+        const x0 = Math.max(0, (grid.cols[0] - colW * 1.05) / c.width);
+        const x1 = Math.min(1, (grid.cols[6] + colW * 0.15) / c.width);
+        const y0 = Math.max(0, grid.rows[0][0] / c.height - 0.14);
+        const y1 = Math.min(1, grid.rows[7][1] / c.height + 0.02);
+        corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
       } else if (H / W > 1.6) {
-        def = { top: 5, bottom: 30, left: 2, right: 2 };
+        corners = [[0.02, 0.05], [0.98, 0.05], [0.98, 0.7], [0.02, 0.7]];
       }
-    } catch { /* 偵測失敗就用預設值 */ }
+    } catch { /* 偵測失敗就用預設四角 */ }
+    const defaultCorners = corners.map(p => [...p]);
     const url = URL.createObjectURL(file);
-    const slider = (key, label) => `<label class="crop-slider"><span>${label}</span>
-      <input type="range" min="0" max="45" step="0.5" value="${def[key].toFixed(1)}" data-crop="${key}"
-        aria-label="裁切${label}"><output data-crop-out="${key}"></output></label>`;
-    const { root, close } = openModal(`<h2>裁切課表範圍</h2>
-      <p class="small notice-box">只框住<strong>課表表格本體</strong>，去掉手機狀態列、瀏覽器列與下方彙總表，辨識會準很多。框線已先幫你估好，拉滑桿微調即可。</p>
-      <div class="crop-wrap"><img src="${url}" alt="你選擇的課表圖片"><div class="crop-rect" id="cropRect"></div></div>
-      <div class="crop-sliders">${slider('top', '上')}${slider('bottom', '下')}${slider('left', '左')}${slider('right', '右')}</div>
+    const { root, close } = openModal(`<h2>手動調整辨識範圍</h2>
+      <p class="small notice-box">拖曳四個圓點，對準<strong>課表表格的四個角</strong>（去掉手機狀態列、瀏覽器列與下方彙總表）。照片斜著拍也沒關係，會自動拉正成矩形再辨識。</p>
+      <div class="crop-wrap" id="cropWrap" style="aspect-ratio:${W}/${H};width:min(100%, calc(54dvh * ${W} / ${H}))">
+        <img src="${url}" alt="你選擇的課表圖片" draggable="false">
+        <svg class="crop-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <polygon id="cropPoly" points=""></polygon>
+        </svg>
+        ${['左上', '右上', '右下', '左下'].map((label, i) =>
+          `<button class="crop-handle" data-corner="${i}" aria-label="${label}角，拖曳調整"></button>`).join('')}
+      </div>
       <div class="actions"><button class="btn" data-act="cancel">取消</button>
-      <button class="btn" data-act="full">不裁切，整張辨識</button>
-      <button class="btn primary" data-act="ok">開始辨識</button></div>`, { wide: true });
-    const rect = root.querySelector('#cropRect');
-    const values = () => Object.fromEntries(
-      [...root.querySelectorAll('[data-crop]')].map(el => [el.dataset.crop, Number(el.value)]));
-    const update = () => {
-      const v = values();
-      rect.style.cssText = `top:${v.top}%;bottom:${v.bottom}%;left:${v.left}%;right:${v.right}%`;
-      for (const el of root.querySelectorAll('[data-crop-out]')) {
-        el.textContent = `${Math.round(v[el.dataset.cropOut])}%`;
-      }
+      <button class="btn" data-act="reset">重設四角</button>
+      <button class="btn" data-act="full">整張辨識</button>
+      <button class="btn primary" data-act="ok">拉正並辨識</button></div>`, { wide: true });
+    const wrap = root.querySelector('#cropWrap');
+    const poly = root.querySelector('#cropPoly');
+    const handles = [...root.querySelectorAll('.crop-handle')];
+    const render = () => {
+      poly.setAttribute('points', corners.map(([x, y]) => `${x * 100},${y * 100}`).join(' '));
+      handles.forEach((h, i) => {
+        h.style.left = `${corners[i][0] * 100}%`;
+        h.style.top = `${corners[i][1] * 100}%`;
+      });
     };
-    root.querySelectorAll('[data-crop]').forEach(el => el.oninput = update);
-    update();
-    const finish = v => {
+    render();
+    handles.forEach((handle, i) => {
+      handle.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        handle.setPointerCapture(e.pointerId);
+        const move = ev => {
+          const r = wrap.getBoundingClientRect();
+          corners[i] = [
+            Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)),
+            Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)),
+          ];
+          render();
+        };
+        const up = () => {
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', up);
+          handle.removeEventListener('pointercancel', up);
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+      });
+    });
+    const finish = pts => {
       close();
-      if (!v) { URL.revokeObjectURL(url); resolve(null); return; }
-      const x = Math.round(W * v.left / 100), y = Math.round(H * v.top / 100);
-      const w = Math.round(W * (100 - v.left - v.right) / 100);
-      const h = Math.round(H * (100 - v.top - v.bottom) / 100);
-      const outScale = Math.min(1, 1600 / Math.max(1, w));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(w * outScale));
-      canvas.height = Math.max(1, Math.round(h * outScale));
-      canvas.getContext('2d').drawImage(bmp, x, y, w, h, 0, 0, canvas.width, canvas.height);
-      resolve({ canvas, imageUrl: url });
+      URL.revokeObjectURL(url);
+      resolve(pts ? { corners: pts } : null);
     };
     root.querySelector('[data-act=cancel]').onclick = () => finish(null);
-    root.querySelector('[data-act=full]').onclick = () => finish({ top: 0, bottom: 0, left: 0, right: 0 });
-    root.querySelector('[data-act=ok]').onclick = () => finish(values());
+    root.querySelector('[data-act=reset]').onclick = () => {
+      corners = defaultCorners.map(p => [...p]); render();
+    };
+    root.querySelector('[data-act=full]').onclick = () =>
+      finish([[0, 0], [1, 0], [1, 1], [0, 1]]);
+    root.querySelector('[data-act=ok]').onclick = () => finish(corners);
   });
 }
 
-/** 對裁切後的課表圖做 OCR：偵測到格線就逐格辨識，否則整圖辨識後對應格子。 */
-async function recognizeSchedule(canvas, imageUrl) {
+/** 對拉正後的課表圖做 OCR：偵測到格線就逐格辨識，否則整圖辨識後對應格子。 */
+async function recognizeSchedule(canvas, imageUrl, { onAdjust = null } = {}) {
   const { root, close } = openModal(`<h2>正在辨識課表…</h2>
     <p class="muted">在本機辨識中，圖片沒有上傳。手機較慢時請稍等。</p>
     <div class="progress"><i id="ocrBar" style="width:5%"></i></div>
@@ -812,7 +882,17 @@ async function recognizeSchedule(canvas, imageUrl) {
     worker = await createOcrWorker();
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const grid = detectGrid(img.data, canvas.width, canvas.height, true);
+    let grid = detectGrid(img.data, canvas.width, canvas.height, true);
+    if (!grid) {
+      // 對比拉伸後再偵測一次（照片偏灰/黃底時格線容易被門檻吃掉）
+      const stretched = new Uint8ClampedArray(img.data);
+      for (let i = 0; i < stretched.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          stretched[i + c] = Math.max(0, Math.min(255, (stretched[i + c] - 110) * 2.2));
+        }
+      }
+      grid = detectGrid(stretched, canvas.width, canvas.height, true);
+    }
     let cells, method;
     if (grid) {
       method = '表格格線逐格辨識';
@@ -823,16 +903,28 @@ async function recognizeSchedule(canvas, imageUrl) {
       }
       let done = 0;
       for (const [wd, p] of jobs) {
-        const x0 = grid.cols[wd - 1] + 3, x1 = grid.cols[wd] - 3;
-        const [y0, y1] = [grid.rows[p - 1][0] + 3, grid.rows[p - 1][1] - 3];
-        const makeCellCanvas = scale => {
+        const insetX = Math.max(2, (grid.cols[wd] - grid.cols[wd - 1]) * 0.015);
+        const insetY = Math.max(2, (grid.rows[p - 1][1] - grid.rows[p - 1][0]) * 0.02);
+        const x0 = grid.cols[wd - 1] + insetX, x1 = grid.cols[wd] - insetX;
+        const [y0, y1] = [grid.rows[p - 1][0] + insetY, grid.rows[p - 1][1] - insetY];
+        const makeCellCanvas = (scale, binarize = false) => {
           const pad = 24;
           const cellCanvas = document.createElement('canvas');
           cellCanvas.width = Math.round((x1 - x0) * scale) + pad * 2;
           cellCanvas.height = Math.round((y1 - y0) * scale) + pad * 2;
-          const cctx = cellCanvas.getContext('2d');
+          const cctx = cellCanvas.getContext('2d', { willReadFrequently: binarize });
           cctx.fillStyle = '#fff'; cctx.fillRect(0, 0, cellCanvas.width, cellCanvas.height);
+          cctx.imageSmoothingEnabled = true;
           cctx.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, pad, pad, (x1 - x0) * scale, (y1 - y0) * scale);
+          if (binarize) {
+            const id = cctx.getImageData(0, 0, cellCanvas.width, cellCanvas.height);
+            for (let i = 0; i < id.data.length; i += 4) {
+              const v = (id.data[i] + id.data[i + 1] + id.data[i + 2]) / 3;
+              const bw = v < 165 ? 0 : 255;
+              id.data[i] = id.data[i + 1] = id.data[i + 2] = bw;
+            }
+            cctx.putImageData(id, 0, 0);
+          }
           return cellCanvas;
         };
         const cellCanvas = makeCellCanvas(Math.min(4, Math.max(2, 360 / Math.max(1, x1 - x0))));
@@ -846,21 +938,29 @@ async function recognizeSchedule(canvas, imageUrl) {
         done++;
         bar.style.width = `${Math.round(done / jobs.length * 100)}%`;
         status.textContent = `辨識中 ${done}/${jobs.length} 格`;
-        if (dark / (data.length / 16) < 0.004) continue;
-        const ocrCell = async img => {
+        if (dark / (data.length / 16) < 0.0012) continue; // 幾乎全空才跳過，細筆畫不誤跳
+        const ocrCell = async (img, psm = '6') => {
+          await worker.setParameters({ tessedit_pageseg_mode: psm });
           const words = await recognizeWords(worker, img);
           const raw = words.map(w => w.text).join('');
           const confidence = words.length
             ? Math.round(words.reduce((s, w) => s + w.confidence, 0) / words.length) : 0;
           return { raw, confidence, ...cleanCellText(raw, confidence) };
         };
+        const score = r => r.subjects.length * 10 + (r.uncertain ? 0 : 3) + r.confidence / 100;
         let result = await ocrCell(cellCanvas);
-        // 空格或低信心：換倍率重辨一次（實測可救回多數漏辨格），取較好的結果
-        if (!result.subjects.length || (result.uncertain && result.confidence < 60)) {
-          const retry = await ocrCell(makeCellCanvas(2));
-          const score = r => r.subjects.length * 2 + (r.uncertain ? 0 : 1);
+        // 沒辨識出科目或不確定：依序換倍率、二值化、PSM 重辨，取最佳結果，盡量不留空
+        const retries = [
+          () => ocrCell(makeCellCanvas(3)),
+          () => ocrCell(makeCellCanvas(3, true)),
+          () => ocrCell(makeCellCanvas(2), '11'),
+        ];
+        for (const retryFn of retries) {
+          if (result.subjects.length && !result.uncertain) break;
+          const retry = await retryFn();
           if (score(retry) > score(result)) result = retry;
         }
+        await worker.setParameters({ tessedit_pageseg_mode: '6' });
         const { raw, confidence, subjects, uncertain } = result;
         cells.set(`${wd}-${p}`, {
           text: subjects[0] || '', text2: subjects[1] || '', confidence, raw, uncertain,
@@ -875,15 +975,16 @@ async function recognizeSchedule(canvas, imageUrl) {
     }
     close();
     const filled = [...cells.values()].filter(c => c.text).length;
-    const unsure = [...cells.values()].filter(c => c.uncertain).length;
+    const unsure = [...cells.values()].filter(c => c.uncertain && c.text).length;
+    const blank = 48 - filled;
     scheduleConfirmGrid(cells, '確認辨識結果', {
-      imageUrl,
-      notice: `辨識方式：${method}，預填了 ${filled} 格${unsure ? `，其中 ${unsure} 格信心較低已標黃` : ''}。請逐天核對：空格或標黃的格子請照原圖補上；同格兩個科目分開填兩欄。`,
+      imageUrl, onAdjust,
+      notice: `辨識方式：${method}；預填 ${filled} 格、標黃待核對 ${unsure} 格、空白 ${blank} 格（週六與沒課時段本來就空）。點任一格可修正；黃格是猜的，請照原圖核對。`,
     });
   } catch (err) {
     close();
     scheduleConfirmGrid(null, '手動填課表', {
-      imageUrl,
+      imageUrl, onAdjust,
       notice: `圖片辨識失敗（${esc(err.message || err)}）。已改為手動填寫，節次時間已預填，照著課表圖填科目即可。`,
     });
   } finally {
@@ -892,11 +993,12 @@ async function recognizeSchedule(canvas, imageUrl) {
 }
 
 /**
- * 課表確認畫面（手機優先）：星期分頁 × 每節一張卡，全部可編輯。
- * cells 為 OCR 預填 Map（值含 text/text2/confidence/uncertain）或 null（手動填）。
+ * 課表確認畫面：整週表格總覽（週一~週六 × 第1~8節），一眼看完整張課表。
+ * 點任一格跳編輯面板（科目/第二科目/主要/時間/原始辨識）。
+ * cells 為 OCR 預填 Map（值含 text/text2/confidence/raw/uncertain）或 null（手動填）。
  */
-function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}) {
-  const data = {}; // `${wd}-${p}` -> {s1, s2, primary, confidence, raw, uncertain}
+function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '', onAdjust = null } = {}) {
+  const data = {}; // `${wd}-${p}` -> {s1, s2, primary, confidence, raw, uncertain, edited}
   for (let wd = 1; wd <= 6; wd++) {
     for (let p = 1; p <= 8; p++) {
       const c = cells?.get(`${wd}-${p}`);
@@ -904,11 +1006,11 @@ function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}
         s1: c?.text || '', s2: c?.text2 || '', primary: 1,
         confidence: c?.confidence ?? null, raw: c?.raw || '',
         uncertain: cells ? (c ? !!c.uncertain : false) : false,
+        edited: false,
       };
     }
   }
   const times = DEFAULT_PERIODS.map(p => ({ period: p.period, start: p.start, end: p.end }));
-  let activeDay = Math.min(weekdayOf(new Date()), 6);
 
   const { root, close } = openModal(`
     <div class="confirm-head">
@@ -917,10 +1019,36 @@ function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}
       ${imageUrl ? `<details class="orig-wrap"><summary>看原圖核對（點開，可放大捲動）</summary>
         <div class="orig-scroll"><img class="orig" src="${imageUrl}" alt="你上傳的課表圖片"></div>
         <p class="muted small">原圖只顯示在這裡核對，不會上傳或存進 App。</p></details>` : ''}
-      <div class="day-tabs" role="tablist" aria-label="星期"></div>
       <p class="small muted" id="confirmSummary"></p>
+      ${onAdjust ? '<p class="small"><button class="link-btn" id="adjustRangeBtn">辨識範圍不對？手動調整</button></p>' : ''}
     </div>
-    <div class="confirm-body" id="confirmBody"></div>
+    <div class="confirm-body">
+      <div class="confirm-tablewrap"><table class="confirm-table" id="confirmTable" aria-label="整週課表確認表"></table></div>
+      <p class="small muted confirm-legend">點任一格編輯。黃底＝辨識猜的，請核對；虛線＋＝這格沒辨識到，點下去補填。</p>
+    </div>
+    <div class="cell-sheet-back" id="cellSheetBack" hidden>
+      <div class="cell-sheet" role="dialog" aria-label="編輯這一格">
+        <h3 id="sheetTitle"></h3>
+        <p class="small muted" id="sheetMeta"></p>
+        <div class="field"><label>科目</label>
+          <input id="sheetS1" placeholder="科目（沒課就留空）"></div>
+        <div class="field"><label>第二科目（同格兩科才填）</label>
+          <input id="sheetS2" placeholder="選填"></div>
+        <div class="field" id="sheetPrimaryRow"><label>主要科目</label>
+          <select id="sheetPrimary">
+            <option value="1">第一科</option><option value="2">第二科</option>
+          </select></div>
+        <div class="sheet-times">
+          <div class="field"><label>開始</label><input type="time" id="sheetStart"></div>
+          <div class="field"><label>結束</label><input type="time" id="sheetEnd"></div>
+        </div>
+        <div class="actions">
+          <button class="btn danger" id="sheetClear">清空此格</button>
+          <button class="btn" id="sheetCancel">取消</button>
+          <button class="btn primary" id="sheetOk">完成</button>
+        </div>
+      </div>
+    </div>
     <div class="confirm-foot">
       <div class="imp-modes" role="radiogroup" aria-label="匯入方式">
         <label><input type="radio" name="impMode" value="replace" checked> 取代現有課表</label>
@@ -932,88 +1060,94 @@ function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}
       </div>
     </div>`, { wide: true, cls: 'confirm-modal' });
 
-  const tabsEl = root.querySelector('.day-tabs');
-  const bodyEl = root.querySelector('#confirmBody');
+  const tableEl = root.querySelector('#confirmTable');
   const summaryEl = root.querySelector('#confirmSummary');
+  const sheetBack = root.querySelector('#cellSheetBack');
 
-  const dayStats = wd => {
-    let filled = 0, unsure = 0;
-    for (let p = 1; p <= 8; p++) {
-      const d = data[`${wd}-${p}`];
-      if (d.s1.trim() || d.s2.trim()) filled++;
-      if (d.uncertain) unsure++;
-    }
-    return { filled, unsure };
-  };
   const renderSummary = () => {
     let filled = 0, unsure = 0;
-    for (let wd = 1; wd <= 6; wd++) {
-      const s = dayStats(wd); filled += s.filled; unsure += s.unsure;
+    for (const d of Object.values(data)) {
+      if (d.s1.trim() || d.s2.trim()) filled++;
+      if (d.uncertain && (d.s1.trim() || d.s2.trim())) unsure++;
     }
-    summaryEl.textContent = `已填 ${filled} 格${unsure ? `，${unsure} 格標黃待確認（改過之後標黃會消失）` : ''}`;
+    summaryEl.textContent = `已填 ${filled} 格${unsure ? `，${unsure} 格標黃待核對` : ''}`;
   };
-  const renderTabs = () => {
-    tabsEl.innerHTML = WEEKDAY_NAMES.slice(0, 6).map((n, i) => {
-      const wd = i + 1, s = dayStats(wd);
-      return `<button role="tab" data-day="${wd}" class="${wd === activeDay ? 'active' : ''}"
-        aria-selected="${wd === activeDay}">${n}<small>${s.filled} 格${s.unsure ? ` · <span class="warn-dot" aria-label="${s.unsure} 格待確認"></span>${s.unsure}` : ''}</small></button>`;
+  const renderTable = () => {
+    const head = `<tr><th class="ct-period">節次</th>${
+      WEEKDAY_NAMES.slice(0, 6).map(n => `<th>${n.replace('週', '週')}</th>`).join('')}</tr>`;
+    const rows = times.map(t => {
+      const cellsHtml = [1, 2, 3, 4, 5, 6].map(wd => {
+        const d = data[`${wd}-${t.period}`];
+        const names = [d.s1.trim(), d.s2.trim()].filter(Boolean);
+        // OCR 模式下週一~週五的空格標示待補（週六本來多半沒課，不標）
+        const missing = cells && !names.length && wd <= 5 && !d.edited;
+        const cls = ['ct-cell', d.uncertain && names.length ? 'uncertain' : '', missing ? 'missing' : '']
+          .filter(Boolean).join(' ');
+        const inner = names.length
+          ? names.map((n, i) => `<span class="ct-name${names.length > 1 && d.primary === i + 1 ? ' primary' : ''}">${esc(n)}</span>`).join('')
+          : (missing ? '<span class="ct-plus" aria-hidden="true">＋</span>' : '');
+        return `<td class="${cls}" data-cell="${wd}-${t.period}" tabindex="0" role="button"
+          aria-label="${WEEKDAY_NAMES[wd - 1]}第${t.period}節${names.length ? '：' + esc(names.join('／')) : '：空白'}，點一下編輯">${inner}</td>`;
+      }).join('');
+      return `<tr><th class="ct-period">第${t.period}節<span>${t.start}</span></th>${cellsHtml}</tr>`;
     }).join('');
-    tabsEl.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
-      activeDay = Number(b.dataset.day); renderTabs(); renderBody();
+    tableEl.innerHTML = head + rows;
+    tableEl.querySelectorAll('[data-cell]').forEach(td => {
+      const [wd, p] = td.dataset.cell.split('-').map(Number);
+      td.onclick = () => openSheet(wd, p);
+      td.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSheet(wd, p); } };
     });
+    renderSummary();
   };
-  const confBadge = d => {
-    if (d.confidence == null) return '';
-    const cls = d.confidence >= 75 ? 'good' : d.confidence >= 55 ? 'mid' : 'low';
-    const label = d.confidence >= 75 ? '辨識信心高' : d.confidence >= 55 ? '請核對' : '信心低，請核對';
-    return `<span class="conf-badge ${cls}" title="${label}">信心 ${d.confidence}%</span>`;
+
+  let sheetTarget = null;
+  const openSheet = (wd, p) => {
+    sheetTarget = { wd, p };
+    const d = data[`${wd}-${p}`], t = times[p - 1];
+    root.querySelector('#sheetTitle').textContent = `${WEEKDAY_NAMES[wd - 1]} 第${p}節`;
+    const meta = [];
+    if (d.confidence != null) meta.push(`辨識信心 ${d.confidence}%`);
+    if (d.raw && d.raw !== d.s1) meta.push(`原始辨識：${d.raw.slice(0, 30)}`);
+    root.querySelector('#sheetMeta').textContent = meta.join(' · ');
+    root.querySelector('#sheetS1').value = d.s1;
+    root.querySelector('#sheetS2').value = d.s2;
+    root.querySelector('#sheetPrimary').value = String(d.primary);
+    root.querySelector('#sheetStart').value = t.start;
+    root.querySelector('#sheetEnd').value = t.end;
+    const syncPrimary = () => {
+      root.querySelector('#sheetPrimaryRow').hidden =
+        !(root.querySelector('#sheetS1').value.trim() && root.querySelector('#sheetS2').value.trim());
+    };
+    root.querySelector('#sheetS1').oninput = syncPrimary;
+    root.querySelector('#sheetS2').oninput = syncPrimary;
+    syncPrimary();
+    sheetBack.hidden = false;
+    root.querySelector('#sheetS1').focus();
   };
-  const renderBody = () => {
-    bodyEl.innerHTML = times.map(t => {
-      const d = data[`${activeDay}-${t.period}`];
-      const showPrimary = !!(d.s1.trim() && d.s2.trim());
-      return `<section class="slot-card${d.uncertain ? ' uncertain' : ''}" data-slot="${t.period}">
-        <header>
-          <strong>第${t.period}節</strong>
-          <span class="slot-times">
-            <input type="time" data-time="start" value="${t.start}" aria-label="第${t.period}節開始時間">
-            <span aria-hidden="true">–</span>
-            <input type="time" data-time="end" value="${t.end}" aria-label="第${t.period}節結束時間">
-          </span>
-          ${confBadge(d)}
-        </header>
-        <input data-field="s1" value="${esc(d.s1)}" placeholder="科目（沒課就留空）"
-          aria-label="${WEEKDAY_NAMES[activeDay - 1]}第${t.period}節科目">
-        <input data-field="s2" value="${esc(d.s2)}" placeholder="第二科目（同格兩科才填，選填）"
-          aria-label="${WEEKDAY_NAMES[activeDay - 1]}第${t.period}節第二科目">
-        <label class="primary-row" ${showPrimary ? '' : 'hidden'}>主要科目
-          <select data-field="primary" aria-label="主要科目">
-            <option value="1" ${d.primary === 1 ? 'selected' : ''}>第一科</option>
-            <option value="2" ${d.primary === 2 ? 'selected' : ''}>第二科</option>
-          </select>
-        </label>
-        ${d.uncertain && d.raw && d.raw !== d.s1 ? `<p class="raw-hint">原始辨識：${esc(d.raw.slice(0, 24))}</p>` : ''}
-      </section>`;
-    }).join('');
-    bodyEl.querySelectorAll('.slot-card').forEach(card => {
-      const p = Number(card.dataset.slot);
-      const d = data[`${activeDay}-${p}`];
-      card.querySelectorAll('[data-time]').forEach(el => {
-        el.onchange = () => { times[p - 1][el.dataset.time] = el.value; };
-      });
-      card.querySelectorAll('[data-field]').forEach(el => {
-        el.oninput = el.onchange = () => {
-          if (el.dataset.field === 'primary') d.primary = Number(el.value);
-          else d[el.dataset.field] = el.value;
-          if (d.uncertain) { d.uncertain = false; card.classList.remove('uncertain'); }
-          const primaryRow = card.querySelector('.primary-row');
-          primaryRow.hidden = !(d.s1.trim() && d.s2.trim());
-          renderTabs(); renderSummary();
-        };
-      });
-    });
+  const closeSheet = () => { sheetBack.hidden = true; sheetTarget = null; };
+  root.querySelector('#sheetCancel').onclick = closeSheet;
+  sheetBack.addEventListener('pointerdown', e => { if (e.target === sheetBack) closeSheet(); });
+  root.querySelector('#sheetClear').onclick = () => {
+    if (!sheetTarget) return;
+    const d = data[`${sheetTarget.wd}-${sheetTarget.p}`];
+    d.s1 = ''; d.s2 = ''; d.uncertain = false; d.edited = true;
+    closeSheet(); renderTable();
   };
-  renderTabs(); renderBody(); renderSummary();
+  root.querySelector('#sheetOk').onclick = () => {
+    if (!sheetTarget) return;
+    const { wd, p } = sheetTarget;
+    const d = data[`${wd}-${p}`], t = times[p - 1];
+    d.s1 = root.querySelector('#sheetS1').value.trim();
+    d.s2 = root.querySelector('#sheetS2').value.trim();
+    d.primary = Number(root.querySelector('#sheetPrimary').value);
+    d.uncertain = false; d.edited = true;
+    t.start = root.querySelector('#sheetStart').value || t.start;
+    t.end = root.querySelector('#sheetEnd').value || t.end;
+    closeSheet(); renderTable();
+  };
+  renderTable();
+  const adjustBtn = root.querySelector('#adjustRangeBtn');
+  if (adjustBtn) adjustBtn.onclick = () => { close(); onAdjust(); };
 
   root.querySelector('[data-act=cancel]').onclick = close;
   root.querySelector('[data-act=ok]').onclick = async () => {
