@@ -26,6 +26,17 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const subjectById = id => state.subjects.find(s => s.id === id);
 const subjectsMap = () => Object.fromEntries(state.subjects.map(s => [s.id, s]));
+const ICONS = {
+  calendar: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  camera: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/></svg>',
+  star: '<svg class="icon" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>',
+  folder: '<svg class="icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  flame: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-1-2.5 2.3 1.2 4 3.6 4 6.5a5 5 0 0 1-10 0c0-4 3.5-6 5-11z"/></svg>',
+  check: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
+};
+const emptyState = (icon, title, desc, buttons = '') =>
+  `<div class="empty"><span class="empty-ic" aria-hidden="true">${ICONS[icon] || ICONS.folder}</span>
+   <strong>${title}</strong><p>${desc}</p>${buttons ? `<div class="row">${buttons}</div>` : ''}</div>`;
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -107,38 +118,39 @@ function homeHtml() {
     const list = photosOfSubject(s.id);
     const latest = [...list].sort((a, b) => b.captureTime - a.captureTime)[0];
     return `<button class="card" data-subject="${s.id}" aria-label="開啟${esc(s.name)}">
-      <div class="thumb" style="background:color-mix(in srgb,${s.color} 18%,var(--surface2))">
-        ${latest ? `<img src="${photoUrl(latest, true)}" alt="">` : `<span aria-hidden="true">${esc(s.emoji || '📘')}</span>`}
+      <div class="thumb" style="background:linear-gradient(135deg,color-mix(in srgb,${s.color} 34%,#171a24),color-mix(in srgb,${s.color} 14%,#171a24))">
+        ${latest ? `<img src="${photoUrl(latest, true)}" alt="">` : `<span class="initial" style="color:color-mix(in srgb,${s.color} 55%,#fff)" aria-hidden="true">${esc(s.name.slice(0, 1))}</span>`}
       </div><div class="body">
-        <div class="name"><span class="dot" style="background:${s.color}"></span>${esc(s.emoji || '')} ${esc(s.name)}</div>
+        <div class="name"><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</div>
         <div class="meta">${esc(slotSummary(s.id))}${s.note ? ` · ${esc(s.note)}` : ''}</div>
-        <div class="meta"><span class="count">${list.length}</span> 張照片</div>
+        <div class="count-row"><span class="count">${list.length}</span> 張照片</div>
       </div></button>`;
   }).join('');
   const unLatest = [...photosOfSubject('unclassified')].sort((a, b) => b.captureTime - a.captureTime)[0];
   return `
-  <h1>我的課堂照片</h1>
-  <p class="muted">拍照後匯入，依課表自動歸檔。照片只存在這台裝置，不上傳。</p>
+  <div class="page-head"><h1>我的課堂照片</h1>
+  <p>拍照後匯入，依課表自動歸檔。照片只存在這台裝置，不上傳。</p></div>
   <div class="stats">
     <div class="stat"><b>${state.subjects.length}</b><span>科目資料夾</span></div>
     <div class="stat"><b>${archived}</b><span>已歸檔照片</span></div>
     <div class="stat"><b>${unclassified}</b><span>未分類照片</span></div>
   </div>
-  <div class="row">
-    <input class="searchbar" id="search" type="search" placeholder="搜尋科目或教室…" value="${esc(ui.search)}" aria-label="搜尋科目" style="flex:1">
-    <button class="btn" id="addSubjectBtn">＋ 新增科目</button>
-    <button class="btn" id="reclassifyBtn" title="課表改好後，把未分類照片重新比對（不動手動修正過的）">↻ 重新比對未分類</button>
+  <div class="toolbar">
+    <input class="searchbar" id="search" type="search" placeholder="搜尋科目或教室…" value="${esc(ui.search)}" aria-label="搜尋科目">
+    <div class="actions">
+      <button class="btn" id="addSubjectBtn">＋ 新增科目</button>
+      <button class="btn" id="reclassifyBtn" title="課表改好後，把未分類照片重新比對（不動手動修正過的）">重新比對未分類</button>
+    </div>
   </div>
-  ${state.subjects.length === 0 ? `<div class="empty"><span class="big">🗓️</span>
-    還沒有課表。先匯入課表，之後匯入的照片就會自動分類。<br><br>
-    <button class="btn primary" id="emptyImportSchedule">匯入課表</button>
-    <button class="btn" id="emptyDemo">載入體驗範例</button></div>` : ''}
+  ${state.subjects.length === 0 ? emptyState('calendar', '還沒有課表',
+    '先匯入課表，之後匯入的照片就會自動分類。',
+    '<button class="btn primary" id="emptyImportSchedule">匯入課表</button><button class="btn" id="emptyDemo">載入體驗範例</button>') : ''}
   <div class="grid">${cards}
     <button class="card" data-subject="unclassified" aria-label="開啟未分類照片">
-      <div class="thumb">${unLatest ? `<img src="${photoUrl(unLatest, true)}" alt="">` : '🗃️'}</div>
+      <div class="thumb">${unLatest ? `<img src="${photoUrl(unLatest, true)}" alt="">` : `<span class="folder-ic" aria-hidden="true">${ICONS.folder}</span>`}</div>
       <div class="body"><div class="name"><span class="dot" style="background:#9aa0b5"></span>未分類照片</div>
       <div class="meta">課外或時間對不上課表的照片</div>
-      <div class="meta"><span class="count">${unclassified}</span> 張照片</div></div>
+      <div class="count-row"><span class="count">${unclassified}</span> 張照片</div></div>
     </button>
   </div>`;
 }
@@ -170,7 +182,7 @@ async function reclassifyUnclassified() {
 
 // ---------- 科目內頁 / 照片格 ----------
 function photoGridHtml(list) {
-  if (!list.length) return `<div class="empty"><span class="big">📷</span>這裡還沒有照片。點上方「匯入照片」加入。</div>`;
+  if (!list.length) return emptyState('camera', '這裡還沒有照片', '點上方「匯入照片」，把上課拍的黑板或 PPT 照片加進來。');
   const sorted = [...list].sort((a, b) => ui.sortDesc ? b.captureTime - a.captureTime : a.captureTime - b.captureTime);
   let html = '', lastDate = '';
   for (const p of sorted) {
@@ -178,7 +190,7 @@ function photoGridHtml(list) {
     if (d !== lastDate) { if (lastDate) html += '</div>'; html += `<div class="datehead">${d}</div><div class="photos">`; lastDate = d; }
     html += `<button class="photo" data-photo="${p.id}" aria-label="照片 ${fmtDateTime(p.captureTime)}">
       <img src="${photoUrl(p, true)}" alt="" loading="lazy">
-      ${p.starred ? '<span class="star" aria-label="重點">⭐</span>' : ''}
+      ${p.starred ? '<span class="star" aria-label="重點">★</span>' : ''}
       ${ui.batch ? `<input type="checkbox" class="check" data-check="${p.id}" ${ui.selected.has(p.id) ? 'checked' : ''} aria-label="選取照片">` : ''}
       <span class="tag">${fmtDateTime(p.captureTime).slice(5)}</span></button>`;
   }
@@ -197,15 +209,15 @@ function bindPhotoGrid() {
 function subjectHtml() {
   const isUn = ui.subjectId === 'unclassified';
   const s = isUn ? { name: '未分類照片', emoji: '🗃️', color: '#9aa0b5' } : subjectById(ui.subjectId);
-  if (!s) return `<div class="empty">找不到這個科目。<br><br><button class="btn" onclick="location.reload()">回首頁</button></div>`;
+  if (!s) return emptyState('folder', '找不到這個科目', '它可能已被刪除。', '<button class="btn" onclick="location.reload()">回首頁</button>');
   const list = photosOfSubject(ui.subjectId);
   return `
   <div class="row"><button class="btn ghost" id="backBtn">← 科目</button><div class="spacer"></div>
     ${isUn ? '' : '<button class="btn small" id="editSubjectBtn">編輯科目</button>'}
     <button class="btn small" id="sortBtn">${ui.sortDesc ? '新到舊 ↓' : '舊到新 ↑'}</button>
     <button class="btn small" id="batchBtn">${ui.batch ? '完成整理' : '批次整理'}</button></div>
-  <h1><span class="dot" style="background:${s.color};display:inline-block"></span> ${esc(s.emoji || '')} ${esc(s.name)}</h1>
-  <p class="muted">${isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 張</p>
+  <div class="page-head" style="margin-top:.6rem"><h1><span class="dot" style="background:${s.color};display:inline-block;vertical-align:middle"></span> ${esc(s.name)}</h1>
+  <p>${isUn ? '時間對不上課表的照片會放這裡，不會遺失。' : esc(slotSummary(s.id))} · 共 ${list.length} 張</p></div>
   ${ui.batch ? `<div class="panel row"><strong>已選 ${ui.selected.size} 張</strong>
     <select id="batchMoveTarget" aria-label="移動到科目">
       <option value="">移動到…</option><option value="unclassified">未分類</option>
@@ -248,8 +260,8 @@ async function deletePhoto(id) {
 }
 function starredHtml() {
   const list = photos.filter(p => p.starred);
-  return `<h1>⭐ 重點筆記</h1><p class="muted">所有標記星號的照片，考前一次複習。共 ${list.length} 張。</p>
-    ${list.length ? photoGridHtml(list) : '<div class="empty"><span class="big">⭐</span>還沒有重點筆記。在照片上點星號標記。</div>'}`;
+  return `<div class="page-head"><h1>重點筆記</h1><p>所有標記星號的照片，考前一次複習。共 ${list.length} 張。</p></div>
+    ${list.length ? photoGridHtml(list) : emptyState('star', '還沒有重點筆記', '打開任一張照片，按「標記重點」，考前就能在這裡一次複習。')}`;
 }
 
 // ---------- 今日簽到 ----------
@@ -260,35 +272,37 @@ function todayHtml() {
   const weekAgo = Date.now() - 7 * 864e5;
   const review = photos.filter(p => p.starred || (p.captureTime >= weekAgo && !p.note))
     .sort((a, b) => b.captureTime - a.captureTime).slice(0, 10);
-  return `<h1>今日簽到</h1>
-  <div class="panel row" style="align-items:center">
-    <div><div class="streak">🔥 ${streak.currentStreak}</div><div class="muted">連續簽到天數（最長 ${streak.longestStreak} 天 · 累計 ${streak.totalDays} 天）</div></div>
+  return `<div class="page-head"><h1>今日簽到</h1><p>每天開啟整理照片、複習重點，連勝才有意義。</p></div>
+  <div class="panel streak-card">
+    <span class="streak-ic" aria-hidden="true">${ICONS.flame}</span>
+    <div><div class="streak">${streak.currentStreak} <small>天連勝</small></div>
+    <div class="muted small">最長 ${streak.longestStreak} 天 · 累計 ${streak.totalDays} 天</div></div>
     <div class="spacer"></div>
     ${streak.checkedToday
-      ? '<span class="badge star">✅ 今天已簽到</span>'
+      ? `<span class="badge star">${ICONS.check} 今天已簽到</span>`
       : '<button class="btn primary" id="checkinBtn">每日登入簽到</button>'}
   </div>
   <p class="muted small">簽到只存在這台裝置，不需要帳號。開啟 App 時順手匯入今天拍的照片、複習重點，連勝才有意義。</p>
   <button class="btn primary" id="todayImportBtn">＋ 匯入今天的照片</button>
   <h2>今天的課（${WEEKDAY_NAMES[wd - 1]}）</h2>
   ${todays.length ? todays.map(s => `<div class="slotrow"><strong>${s.start}–${s.end}</strong>
-    ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.emoji || '')} ${esc(subjectById(id)?.name || '')}</span>`).join('')}</div>`).join('')
-    : '<div class="empty">今天課表沒有排課。</div>'}
+    ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.name || '')}</span>`).join('')}</div>`).join('')
+    : emptyState('calendar', '今天沒有排課', '課表上今天沒有課程，還是可以匯入照片整理。')}
   <h2>複習佇列</h2>
   <p class="muted small">星號重點＋最近 7 天還沒寫備註的照片。</p>
   ${review.length ? review.map(p => `<div class="review-item">
       <img src="${photoUrl(p, true)}" alt="">
-      <div style="flex:1"><strong>${esc(p.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類')}</strong>
-      <div class="muted small">${fmtDateTime(p.captureTime)}${p.starred ? ' · ⭐ 重點' : ''}</div></div>
+      <div class="grow"><strong>${esc(p.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') || '未分類')}</strong>
+      <div class="muted small">${fmtDateTime(p.captureTime)}${p.starred ? ' · ★ 重點' : ''}</div></div>
       <button class="btn small" data-review="${p.id}">打開</button></div>`).join('')
-    : '<div class="empty">目前沒有待複習的照片。</div>'}`;
+    : emptyState('check', '目前沒有待複習的照片', '星號重點和最近 7 天的照片會出現在這裡。')}`;
 }
 function bindToday() {
   const btn = $('#checkinBtn');
   if (btn) btn.onclick = async () => {
     const key = localDateKey(new Date());
     if (!state.checkins.includes(key)) state.checkins.push(key);
-    await saveState(); toast('簽到成功，今天也整理一下照片吧 🔥'); render();
+    await saveState(); toast('簽到成功，今天也整理一下照片吧'); render();
   };
   $('#todayImportBtn').onclick = () => $('#photoInput').click();
   document.querySelectorAll('[data-review]').forEach(el => el.onclick = () => lightbox(el.dataset.review));
@@ -304,13 +318,13 @@ function timetableHtml() {
       const names = slot ? slot.subjectIds.map(id => subjectById(id)?.name).filter(Boolean).join('／') : '';
       return `<td data-cell="${day}-${p.period}" title="點一下編輯">${esc(names)}</td>`;
     }).join('');
-    return `<tr><th>第${p.period}節<br><span class="muted">${p.start}</span></th>${cells}</tr>`;
+    return `<tr><th>第${p.period}節<span class="period-time">${p.start}</span></th>${cells}</tr>`;
   }).join('');
-  return `<h1>每週課表</h1>
+  return `<div class="page-head"><h1>每週課表</h1><p>照片依這張課表的星期與時間自動分類。</p></div>
   <div class="row">
     <button class="btn primary" id="importScheduleBtn">匯入課表（圖片／檔案）</button>
     <button class="btn" id="manualScheduleBtn">手動填課表</button>
-    <label>前後緩衝
+    <label class="muted" style="font-size:.92rem">前後緩衝
       <select id="bufferSelect" aria-label="緩衝時間">
         ${[0, 5, 10, 15, 20].map(m => `<option value="${m}" ${state.settings.buffer === m ? 'selected' : ''}>${m} 分鐘</option>`).join('')}
       </select></label>
@@ -319,12 +333,12 @@ function timetableHtml() {
   <div class="tabs" role="tablist">${WEEKDAY_NAMES.map((n, i) =>
     `<button data-weekday="${i + 1}" class="${wd === i + 1 ? 'active' : ''}" role="tab">${n}</button>`).join('')}</div>
   ${daySlots.length ? daySlots.map(s => `<div class="slotrow">
-      <strong>${s.start}–${s.end}</strong>
-      ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.emoji || '')} ${esc(subjectById(id)?.name || '')}${id === s.primarySubjectId && s.subjectIds.length > 1 ? '（主要）' : ''}</span>`).join('')}
+      <strong class="time">${s.start}–${s.end}</strong>
+      ${s.subjectIds.map(id => `<span class="badge">${esc(subjectById(id)?.name || '')}${id === s.primarySubjectId && s.subjectIds.length > 1 ? '（主要）' : ''}</span>`).join('')}
       <div class="spacer"></div>
       <button class="btn small" data-edit-slot="${s.id}">編輯</button>
       <button class="btn small ghost" data-del-slot="${s.id}">刪除</button></div>`).join('')
-    : '<div class="empty">這天還沒有排課。</div>'}
+    : emptyState('calendar', '這天還沒有排課', '可以新增時段，或匯入整張課表自動排程。')}
   <button class="btn" id="addSlotBtn">＋ 新增時段（${WEEKDAY_NAMES[wd - 1]}）</button>
   <h2>週課表總覽（週一至週六）</h2>
   <p class="muted small">點任一格直接編輯；空格點下去會新增。</p>
@@ -359,7 +373,7 @@ function slotModal(slot, weekday = 1, period = null) {
   if (!state.subjects.length) return toast('先新增或匯入科目，才能排課');
   const cur = slot || { weekday, start: period?.start || '08:00', end: period?.end || '08:50', subjectIds: [], primarySubjectId: null };
   const opts = sel => `<option value="">（無）</option>` + state.subjects.map(s =>
-    `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.emoji || '')} ${esc(s.name)}</option>`).join('');
+    `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   const { root, close } = openModal(`<h2>${slot ? '編輯' : '新增'}上課時段</h2>
     <div class="field"><label>星期</label><select id="slotWeekday">
       ${WEEKDAY_NAMES.map((n, i) => `<option value="${i + 1}" ${cur.weekday === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -393,7 +407,7 @@ function slotModal(slot, weekday = 1, period = null) {
 // ---------- 設定 ----------
 function settingsHtml() {
   const q = state.settings.quality;
-  return `<h1>設定</h1>
+  return `<div class="page-head"><h1>設定</h1><p>課表、照片保存、提醒與備份都在這裡。</p></div>
   <div class="panel"><h2 style="margin-top:0">課表與科目</h2>
     <div class="row">
       <button class="btn" id="setImportSchedule">匯入課表</button>
@@ -404,14 +418,14 @@ function settingsHtml() {
     ${[['original', '保留原圖（預設）', '不壓縮，放大看黑板最清晰；占用空間最大。'],
        ['high', '高畫質省空間', '最長邊縮到 2560px，放大仍清楚，空間約減半。'],
        ['saver', '省空間', '最長邊 1600px，放大可能不夠清晰，適合容量小的手機。']]
-      .map(([v, label, desc]) => `<div class="field"><label style="font-weight:400">
-        <input type="radio" name="quality" value="${v}" ${q === v ? 'checked' : ''} style="width:auto">
-        <strong>${label}</strong> — ${desc}</label></div>`).join('')}
+      .map(([v, label, desc]) => `<label class="option-row">
+        <input type="radio" name="quality" value="${v}" ${q === v ? 'checked' : ''}>
+        <span style="display:block"><strong>${label}</strong><span>${desc}</span></span></label>`).join('')}
     <p class="muted small">只影響之後匯入的照片。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
     <div class="kv"><span>本機儲存用量</span><strong id="storageUsage">計算中…</strong></div>
   </div>
   <div class="panel"><h2 style="margin-top:0">每日簽到提醒</h2>
-    <div class="row"><label>提醒時間 <input type="time" id="reminderTime" value="${state.settings.reminderTime}"></label>
+    <div class="row"><label class="muted" style="font-size:.92rem">提醒時間 <input type="time" id="reminderTime" value="${state.settings.reminderTime}"></label>
       <button class="btn" id="notifyPermBtn">開啟瀏覽器通知</button>
       <button class="btn" id="icsBtn">匯出每日提醒（.ics 行事曆）</button></div>
     <p class="muted small">誠實說明：沒有伺服器的網頁／PWA，<strong>無法保證</strong> App 關閉時還能推播通知。
@@ -561,9 +575,9 @@ async function applyScheduleEntries(entries, mode) {
 function scheduleImportMenu() {
   const { root, close } = openModal(`<h2>匯入課表</h2>
     <p class="muted">匯入後照片會依課表自動分類。課表只存在這台裝置。</p>
-    <div class="field"><button class="btn primary" id="impImage" style="width:100%">📷 從課表圖片匯入（OCR 辨識）</button></div>
-    <div class="field"><button class="btn" id="impFile" style="width:100%">📄 從 CSV／JSON 檔案匯入</button></div>
-    <div class="field"><button class="btn" id="impManual" style="width:100%">✏️ 手動填課表</button></div>
+    <div class="field"><button class="btn primary" id="impImage" style="width:100%">從課表圖片匯入（OCR 辨識）</button></div>
+    <div class="field"><button class="btn" id="impFile" style="width:100%">從 CSV／JSON 檔案匯入</button></div>
+    <div class="field"><button class="btn" id="impManual" style="width:100%">手動填課表</button></div>
     <p class="muted small">CSV 格式：weekday,start,end,subject,subject2,primary（weekday 1=週一）</p>
     <div class="actions"><button class="btn" data-act="cancel">取消</button></div>`);
   root.querySelector('[data-act=cancel]').onclick = close;
@@ -636,7 +650,7 @@ function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '' } = {}
       <input type="time" data-period-end="${p.period}" value="${p.end}" style="width:104px" aria-label="第${p.period}節結束"></th>${tds}</tr>`;
   }).join('');
   const { root, close } = openModal(`<h2>${esc(title)}</h2>
-    ${notice ? `<p class="small" style="background:var(--warn-bg);padding:.6rem .8rem;border-radius:10px">${notice}</p>` : ''}
+    ${notice ? `<p class="small notice-box">${notice}</p>` : ''}
     <div class="confirm-layout">
       ${imageUrl ? `<div><img class="orig" src="${imageUrl}" alt="你上傳的課表圖片"><p class="muted small">原圖只顯示在這裡核對，不會上傳或存進 App。</p></div>` : '<div></div>'}
       <div class="tablewrap"><table class="confirm">${head}${rows}</table></div>
@@ -738,10 +752,10 @@ async function importPhotoFiles(files) {
   }
   close();
   const rows = [...counts.entries()].map(([id, n]) =>
-    `<div class="kv"><span>${esc(subjectById(id)?.emoji || '')} ${esc(subjectById(id)?.name || '')}</span><strong>${n} 張</strong></div>`).join('');
+    `<div class="kv"><span>${esc(subjectById(id)?.name || '')}</span><strong>${n} 張</strong></div>`).join('');
   const { root: r2, close: c2 } = openModal(`<h2>匯入完成</h2>
     ${rows || '<p class="muted">沒有照片命中課表時段。</p>'}
-    <div class="kv"><span>🗃️ 未分類</span><strong>${unclassified} 張</strong></div>
+    <div class="kv"><span>未分類</span><strong>${unclassified} 張</strong></div>
     <p class="muted small">同時段兩科的照片會同時出現在兩科，所以各科張數加總可能大於匯入張數。</p>
     <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
   r2.querySelector('[data-act=ok]').onclick = c2;
@@ -755,7 +769,7 @@ function lightbox(id) {
   let zoom = 1;
   const names = p.subjectIds.map(x => subjectById(x)?.name).filter(Boolean).join('／') || '未分類';
   const dtLocal = new Date(p.captureTime - new Date(p.captureTime).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  const { root, close } = openModal(`<h2>${esc(names)} ${p.starred ? '⭐' : ''}</h2>
+  const { root, close } = openModal(`<h2>${esc(names)} ${p.starred ? '★' : ''}</h2>
     <div class="lightbox-imgwrap"><img id="lbImg" src="${photoUrl(p)}" alt="課堂照片原圖"></div>
     <div class="row" style="margin:.5rem 0">
       <span class="badge">${fmtDateTime(p.captureTime)}</span>
@@ -767,16 +781,16 @@ function lightbox(id) {
     </div>
     <div class="field"><label>考前複習備註</label>
       <textarea id="lbNote" rows="2" placeholder="例如：這頁公式期末會考">${esc(p.note || '')}</textarea></div>
-    <div class="row">
-      <div class="field" style="flex:1"><label>改歸屬科目</label>
+    <div class="lb-fields">
+      <div class="field"><label>改歸屬科目</label>
         <select id="lbSubject"><option value="unclassified">未分類</option>
         ${state.subjects.map(s => `<option value="${s.id}" ${p.primarySubjectId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
-      <div class="field" style="flex:1"><label>微調拍攝時間</label>
+      <div class="field"><label>微調拍攝時間</label>
         <input type="datetime-local" id="lbTime" value="${dtLocal}"></div>
     </div>
     <div class="actions">
       <button class="btn danger" data-act="delete">刪除 App 內副本</button>
-      <button class="btn" data-act="star">${p.starred ? '取消星號' : '⭐ 標記重點'}</button>
+      <button class="btn" data-act="star">${p.starred ? '取消星號' : '標記重點'}</button>
       <button class="btn" data-act="cancel">關閉</button>
       <button class="btn primary" data-act="save">儲存</button>
     </div>`, { wide: true });
@@ -788,7 +802,7 @@ function lightbox(id) {
   img.onclick = () => setZoom(zoom === 1 ? 2 : 1);
   root.querySelector('[data-act=cancel]').onclick = close;
   root.querySelector('[data-act=star]').onclick = async () => {
-    p.starred = !p.starred; await db.photoPut(p); close(); toast(p.starred ? '已標記重點 ⭐' : '已取消星號'); render();
+    p.starred = !p.starred; await db.photoPut(p); close(); toast(p.starred ? '已標記重點' : '已取消星號'); render();
   };
   root.querySelector('[data-act=delete]').onclick = async () => {
     if (!await confirmModal('刪除照片', '只刪除 App 內的副本，不影響相簿原圖。確定嗎？', '刪除')) return;
@@ -834,12 +848,12 @@ async function loadDemo() {
   for (const [weekday, period, title] of samples) {
     const canvas = document.createElement('canvas'); canvas.width = 960; canvas.height = 640;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fdfdf8'; ctx.fillRect(0, 0, 960, 640);
-    ctx.fillStyle = '#234'; ctx.font = 'bold 54px sans-serif';
+    ctx.fillStyle = '#1d2b26'; ctx.fillRect(0, 0, 960, 640);
+    ctx.fillStyle = '#eef3ee'; ctx.font = 'bold 54px sans-serif';
     ctx.fillText(`${title}（模擬筆記）`, 60, 110);
-    ctx.strokeStyle = '#9db3c8'; ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(238,243,238,.35)'; ctx.lineWidth = 2;
     for (let y = 190; y < 600; y += 64) { ctx.beginPath(); ctx.moveTo(60, y); ctx.lineTo(900, y); ctx.stroke(); }
-    ctx.fillStyle = '#456'; ctx.font = '34px sans-serif';
+    ctx.fillStyle = '#c4d2c6'; ctx.font = '34px sans-serif';
     ctx.fillText('這是示範用的模擬黑板照片', 60, 175);
     ctx.fillText('匯入真實照片後會依課表自動分類', 60, 303);
     const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.9));
@@ -859,13 +873,13 @@ async function loadDemo() {
 
 // ---------- 首次開啟 ----------
 function onboarding() {
-  const { root, close } = openModal(`<h2>歡迎使用課照整理 📚</h2>
+  const { root, close } = openModal(`<h2>歡迎使用課照整理</h2>
     <p>先匯入你的每週課表，之後匯入黑板／PPT 照片時，就會依拍攝時間自動分到對應科目。</p>
     <p class="muted small">照片與課表只存在這台裝置，不上傳、不需帳號。</p>
-    <div class="field"><button class="btn primary" id="obImage" style="width:100%">📷 從課表圖片匯入</button></div>
-    <div class="field"><button class="btn" id="obFile" style="width:100%">📄 從 CSV／JSON 匯入</button></div>
-    <div class="field"><button class="btn" id="obManual" style="width:100%">✏️ 手動填課表</button></div>
-    <div class="field"><button class="btn" id="obDemo" style="width:100%">▶ 載入體驗範例先玩玩看</button></div>
+    <div class="field"><button class="btn primary" id="obImage" style="width:100%">從課表圖片匯入</button></div>
+    <div class="field"><button class="btn" id="obFile" style="width:100%">從 CSV／JSON 匯入</button></div>
+    <div class="field"><button class="btn" id="obManual" style="width:100%">手動填課表</button></div>
+    <div class="field"><button class="btn" id="obDemo" style="width:100%">載入體驗範例先玩玩看</button></div>
     <div class="actions"><button class="btn ghost" data-act="skip">先逛逛，之後再匯入</button></div>`);
   const done = async fn => { state.settings.onboarded = true; await saveState(); close(); fn && fn(); };
   root.querySelector('#obImage').onclick = () => done(ocrExplainModal);
@@ -885,7 +899,7 @@ setInterval(() => {
     state.settings.lastNotified = todayKey; saveState();
     if ('Notification' in window && Notification.permission === 'granted') {
       new Notification('課照整理：每日簽到', { body: '匯入今天拍的課堂照片，順便複習重點吧！' });
-    } else toast('⏰ 提醒：今天還沒簽到，匯入今天的課堂照片吧');
+    } else toast('提醒：今天還沒簽到，匯入今天的課堂照片吧');
   }
 }, 30000);
 
@@ -906,10 +920,23 @@ $('#photoInput').onchange = e => { importPhotoFiles(e.target.files); e.target.va
 $('#scheduleImageInput').onchange = e => { if (e.target.files[0]) handleScheduleImage(e.target.files[0]); e.target.value = ''; };
 $('#scheduleFileInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
 $('#configInput').onchange = e => { if (e.target.files[0]) handleScheduleFile(e.target.files[0]); e.target.value = ''; };
-window.addEventListener('dragover', e => { e.preventDefault(); $('#dropHint').hidden = false; });
-window.addEventListener('dragleave', e => { if (!e.relatedTarget) $('#dropHint').hidden = true; });
+let dragDepth = 0;
+const isFileDrag = e => [...(e.dataTransfer?.types || [])].includes('Files');
+const canDrag = () => window.matchMedia('(pointer:fine)').matches;
+const hideDropHint = () => { dragDepth = 0; $('#dropHint').hidden = true; };
+window.addEventListener('dragenter', e => {
+  if (!canDrag() || !isFileDrag(e)) return;
+  e.preventDefault(); dragDepth++; $('#dropHint').hidden = false;
+});
+window.addEventListener('dragover', e => { if (canDrag() && isFileDrag(e)) e.preventDefault(); });
+window.addEventListener('dragleave', e => {
+  if (!canDrag() || !isFileDrag(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0 || !e.relatedTarget) hideDropHint();
+});
+window.addEventListener('dragend', hideDropHint);
 window.addEventListener('drop', e => {
-  e.preventDefault(); $('#dropHint').hidden = true;
+  e.preventDefault(); hideDropHint();
   if (e.dataTransfer?.files?.length) importPhotoFiles(e.dataTransfer.files);
 });
 init();
