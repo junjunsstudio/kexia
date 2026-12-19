@@ -19,7 +19,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.5.1';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -2469,10 +2469,10 @@ function pdfImportConfirmModal(pending, { skippedDup = 0, rejected = 0, failed =
       ${it.thumbBlob ? `<img src="${URL.createObjectURL(it.thumbBlob)}" alt="">` : '<span class="pdf-thumb-ic" aria-hidden="true">PDF</span>'}
       <div class="grow">
         <div class="field"><label>標題</label>
-          <input class="pdf-title" value="${esc(pdfTitleFromName(it.file.name))}" aria-label="PDF 標題"></div>
+          <input class="pdf-title-input" value="${esc(pdfTitleFromName(it.file.name))}" aria-label="PDF 標題"></div>
         <div class="muted small">${esc(it.file.name)} · ${it.pageCount ? `${it.pageCount} 頁` : '頁數開啟時顯示'} · ${fmtBytes(it.file.size)}
           · 檔案時間 ${fmtDateTime(it.file.lastModified || Date.now())}（自動分類會進：${esc(autoNames)}）</div>
-        <div class="lb-fields">
+        <div class="pdf-fields">
           <div class="field"><label>科目</label>
             <select class="pdf-subject" aria-label="科目">${subjectOptionsHtml()}</select></div>
           <div class="field"><label>第二科目（雙標籤，可不選）</label>
@@ -2483,7 +2483,7 @@ function pdfImportConfirmModal(pending, { skippedDup = 0, rejected = 0, failed =
         </div>
       </div></div>`;
   }).join('');
-  const { root, close } = openModal(`<h2>匯入 PDF 筆記（${pending.length} 份）</h2>
+  const { root, close } = openModal(`<div class="sheet-head"><h2>匯入 PDF 筆記（${pending.length} 份）</h2></div><div class="sheet-body">
     <p class="muted small">PDF 的檔案時間常是下載時間，不一定是上課時間，所以預設由你選科目與日期；
     若檔案時間可信，可切換自動分類。匯入到目前學期「${esc(currentSemester().name)}」，與照片混排。</p>
     ${skippedDup ? `<p class="muted small">已跳過重複 ${skippedDup} 份（內容相同）。</p>` : ''}
@@ -2500,9 +2500,9 @@ function pdfImportConfirmModal(pending, { skippedDup = 0, rejected = 0, failed =
       <input type="date" id="pdfBatchDate" value="${today}" aria-label="整批日期">
       <button class="btn small" id="pdfBatchApply">整批套用科目與日期</button>
     </div>
-    <div class="pdf-import-list">${rows}</div>
-    <div class="actions"><button class="btn" data-act="cancel">取消</button>
-    <button class="btn primary" data-act="ok">匯入 ${pending.length} 份 PDF</button></div>`, { wide: true });
+    <div class="pdf-import-list">${rows}</div></div>
+    <div class="sheet-foot"><div class="actions"><button class="btn" data-act="cancel">取消</button>
+    <button class="btn primary" data-act="ok">匯入 ${pending.length} 份 PDF</button></div></div>`, { wide: true, cls: 'sheet-modal' });
   const syncMode = () => {
     const manual = root.querySelector('input[name=pdfMode]:checked').value === 'manual';
     root.querySelector('#pdfBatchRow').style.display = manual ? '' : 'none';
@@ -2542,7 +2542,7 @@ function pdfImportConfirmModal(pending, { skippedDup = 0, rejected = 0, failed =
       }
       const item = {
         id: uid(), type: 'pdf',
-        title: row.querySelector('.pdf-title').value.trim() || pdfTitleFromName(it.file.name),
+        title: row.querySelector('.pdf-title-input').value.trim() || pdfTitleFromName(it.file.name),
         pageCount: it.pageCount, mime: 'application/pdf',
         blob: it.file, thumbBlob: it.thumbBlob,
         name: it.file.name, hash: it.hash,

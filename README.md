@@ -94,7 +94,7 @@ Android 版為原生 WebView 外殼內嵌同一套網頁資產，另接相簿掃
 
 ## 版本
 
-目前版本 **v1.5**：PDF 筆記匯入＋手寫註記＋處理進度通知；v1.4 Android 原生每日定時通知（開關／時間／測試通知／權限狀態）；v1.3 完整備份／還原（ZIP＋可選 AES-256 加密、合併／覆蓋還原）、一鍵匯入日期範圍、批次刪除、學期資料夾、課表總覽置頂、安全與隱私說明。歷史版本見 [Releases](https://github.com/junjunsstudio/class-photo-organizer/releases)。
+目前版本 **v1.5.1**：修復 PDF 匯入確認視窗手機版面；v1.5 PDF 筆記匯入＋手寫註記＋處理進度通知；v1.4 Android 原生每日定時通知（開關／時間／測試通知／權限狀態）；v1.3 完整備份／還原（ZIP＋可選 AES-256 加密、合併／覆蓋還原）、一鍵匯入日期範圍、批次刪除、學期資料夾、課表總覽置頂、安全與隱私說明。歷史版本見 [Releases](https://github.com/junjunsstudio/class-photo-organizer/releases)。
 
 ## 授權
 

@@ -1,7 +1,7 @@
 // Service Worker：快取 App 外殼讓它可離線開啟。
 // OCR 引擎/模型不在預快取清單內；只有使用者主動用圖片匯入課表時才會下載，
 // 之後由瀏覽器 HTTP 快取保存，可在 App 設定中清除 OCR 快取。
-const CACHE = 'class-photo-organizer-shell-v12';
+const CACHE = 'class-photo-organizer-shell-v13';
 const SHELL = [
   '.', 'index.html', 'css/styles.css',
   'js/app.js', 'js/core.js', 'js/db.js', 'js/ocr.js', 'js/backup.js',
