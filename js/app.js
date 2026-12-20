@@ -20,7 +20,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5.4';
+const APP_VERSION = '1.5.5';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -2689,12 +2689,15 @@ async function pdfViewer(p) {
         <button class="btn small" id="pdfUndo" disabled>↩ 復原</button>
         <button class="btn small" id="pdfRedo" disabled>↪ 重做</button>
         <button class="btn small danger-outline" id="pdfClearPage">清除本頁註記</button>
+        <button class="btn small primary" id="pdfFullscreen" title="全螢幕閱讀/書寫">⛶ 全螢幕</button>
+        <button class="btn small" id="pdfToolbarToggle" title="收合工具列" hidden>⌃</button>
       </div>
       <div class="lightbox-imgwrap pdf-pagewrap" id="pdfWrap">
         <div class="pdf-stage" id="pdfStage">
           <img id="pdfPageImg" alt="PDF 頁面" draggable="false">
           <canvas id="pdfAnnotCanvas"></canvas>
         </div>
+        <button class="pdf-fs-exit" id="pdfFsExit" title="退出全螢幕" aria-label="退出全螢幕" hidden>✕</button>
         <div class="pdf-loading" id="pdfLoading">開啟 PDF 中…</div>
         <div class="zoombar" role="group" aria-label="縮放">
           <button id="pdfZoomOut" aria-label="縮小">−</button><span id="pdfZoomLabel">100%</span><button id="pdfZoomIn" aria-label="放大">＋</button>
@@ -2890,7 +2893,7 @@ async function pdfViewer(p) {
     ];
   };
   wrap.addEventListener('pointerdown', e => {
-    if (e.target.closest('.zoombar')) return;
+    if (e.target.closest('.zoombar,#pdfFsExit')) return;
     wrap.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     moved = 0;
@@ -2954,7 +2957,57 @@ async function pdfViewer(p) {
   wrap.addEventListener('pointerup', endPointer);
   wrap.addEventListener('pointercancel', endPointer);
 
+  // 全螢幕：頁面佔滿螢幕專心書寫。APK 走原生 immersive 隱藏系統列，
+  // 網頁版用 Fullscreen API，不支援/失敗就只切 CSS 版面。
+  const fsBtn = root.querySelector('#pdfFullscreen');
+  const fsExitBtn = root.querySelector('#pdfFsExit');
+  const toolbar = root.querySelector('.pdf-toolbar');
+  const toolbarToggle = root.querySelector('#pdfToolbarToggle');
+  let pdfFs = false, usedNativeFs = false;
+  const refitAfterLayout = () => requestAnimationFrame(() =>
+    requestAnimationFrame(() => { fitCanvasToImage(); applyZoom(); }));
+  const setPdfFullscreen = async on => {
+    if (on === pdfFs) return;
+    pdfFs = on;
+    root.classList.toggle('pdf-fs', on);
+    fsExitBtn.hidden = !on;
+    toolbarToggle.hidden = !on;
+    if (!on) { toolbar.classList.remove('collapsed'); toolbarToggle.textContent = '⌃'; }
+    if (window.AndroidBridge && typeof AndroidBridge.setImmersive === 'function') {
+      try { AndroidBridge.setImmersive(on); } catch { /* 舊版 APK 沒有就只切版面 */ }
+    } else if (on) {
+      try { await root.requestFullscreen(); usedNativeFs = true; }
+      catch { usedNativeFs = false; }
+    } else if (usedNativeFs && document.fullscreenElement) {
+      usedNativeFs = false;
+      try { await document.exitFullscreen(); } catch { /* ignore */ }
+    }
+    refitAfterLayout();
+  };
+  fsBtn.onclick = () => setPdfFullscreen(true);
+  fsExitBtn.onclick = () => setPdfFullscreen(false);
+  toolbarToggle.onclick = () => {
+    const collapsed = toolbar.classList.toggle('collapsed');
+    toolbarToggle.textContent = collapsed ? '⌄' : '⌃';
+    toolbarToggle.title = collapsed ? '展開工具列' : '收合工具列';
+  };
+  const onFsChange = () => {
+    // 使用者用 Esc/手勢退出瀏覽器全螢幕時，版面一起退回來
+    if (pdfFs && usedNativeFs && !document.fullscreenElement) {
+      usedNativeFs = false;
+      setPdfFullscreen(false);
+    } else if (pdfFs) refitAfterLayout();
+  };
+  document.addEventListener('fullscreenchange', onFsChange);
+  const onResize = () => { fitCanvasToImage(); applyZoom(); };
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', onResize);
+
   const cleanup = () => {
+    document.removeEventListener('fullscreenchange', onFsChange);
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('orientationchange', onResize);
+    if (pdfFs) setPdfFullscreen(false);
     clearTimeout(saveTimer);
     db.photoPut(p).catch(() => {});
     if (doc) doc.close();

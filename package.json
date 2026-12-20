@@ -1,6 +1,6 @@
 {
   "name": "class-photo-organizer",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "private": true,
   "description": "依課表自動分類課堂照片，資料只存在裝置本機",
   "type": "module",

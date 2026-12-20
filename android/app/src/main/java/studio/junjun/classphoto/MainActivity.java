@@ -23,6 +23,9 @@ import android.provider.Settings;
 import android.os.Bundle;
 import android.util.Base64;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
@@ -781,6 +784,39 @@ public class MainActivity extends Activity {
                 destroyPdfSession(session);
             }
         }
+
+        /** PDF 全螢幕：隱藏/還原系統狀態列與導覽列（immersive，邊緣滑動可暫時叫出）。 */
+        @JavascriptInterface
+        public void setImmersive(boolean on) {
+            runOnUiThread(() -> {
+                Window window = getWindow();
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController controller = window.getInsetsController();
+                    if (controller == null) return;
+                    if (on) {
+                        controller.setSystemBarsBehavior(
+                                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        controller.hide(WindowInsets.Type.statusBars()
+                                | WindowInsets.Type.navigationBars());
+                    } else {
+                        controller.show(WindowInsets.Type.statusBars()
+                                | WindowInsets.Type.navigationBars());
+                    }
+                } else {
+                    View decor = window.getDecorView();
+                    if (on) {
+                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                    } else {
+                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                    }
+                }
+            });
+        }
     }
 
     private boolean hasFullMediaAccess() {
@@ -997,7 +1033,9 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         // Close an open modal first if the web app has one; otherwise history; else exit.
         webView.evaluateJavascript(
-                "(function(){var m=document.querySelector('#modalRoot .modal-back');"
+                "(function(){var fs=document.querySelector('#modalRoot .modal.pdf-fs');"
+                        + "if(fs){var x=fs.querySelector('#pdfFsExit');if(x){x.click();return 'modal';}}"
+                        + "var m=document.querySelector('#modalRoot .modal-back');"
                         + "if(m){var c=m.querySelector('[data-act=cancel]');"
                         + "if(c){c.click();}else{m.click();} return 'modal';} return 'none';})()",
                 value -> {

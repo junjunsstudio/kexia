@@ -20,8 +20,8 @@
 //   新版走新 URL，舊 HTTP 快取自然過期；若未來改用 Cache Storage 存引擎，
 //   快取名必須帶引擎版本（如 pdfjs-4.2.67），activate 只保留目前版本、
 //   其餘同前綴舊版一併刪除。
-const CACHE = 'class-photo-organizer-shell-v16';
-// shell-hash: fdf9c08b7191831577aa476797ba0d874cade14f9a943567e1d303f7abe2d840
+const CACHE = 'class-photo-organizer-shell-v18';
+// shell-hash: ed3a16aafd7a36e10b413fe58cec0f4d6559c440395e92ee8c16e0fad7ae5d93
 // 上面這行是外殼檔案的內容雜湊，測試會核對；改了外殼跑 npm run bump-shell。
 const SHELL = [
   '.', 'index.html', 'css/styles.css',
