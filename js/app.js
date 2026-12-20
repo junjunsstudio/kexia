@@ -9,7 +9,7 @@ import {
   toggleSelected, selectAllInList, isAllSelected,
   nextReminderDate, reminderBodiesByWeekday,
   isPdfFile, pdfTitleFromName, isPdfItem,
-  backupReminderStatus, normalizeDataSafetySettings, BACKUP_REMINDER,
+  backupReminderStatus, normalizeDataSafetySettings, BACKUP_REMINDER, THEMES, normalizeTheme,
 } from './core.js';
 import * as db from './db.js';
 import {
@@ -20,7 +20,21 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5.5';
+const APP_VERSION = '1.6.0';
+// 主題配色：localStorage 先行（index.html 開頁前就套用防閃爍），
+// settings.theme 隨完整備份/設定 JSON 走，舊備份缺欄位時 normalizeTheme 補預設藍。
+function applyTheme(id, { save = true } = {}) {
+  const theme = normalizeTheme(id);
+  if (theme === 'blue') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  try {
+    if (theme === 'blue') localStorage.removeItem('kexia-theme');
+    else localStorage.setItem('kexia-theme', theme);
+  } catch { /* ignore */ }
+  state.settings.theme = theme;
+  if (save) saveState();
+  return theme;
+}
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -31,7 +45,7 @@ let state = {
   // 目前學期的鏡像參照（與 semesters 內同一份資料，方便既有邏輯直接用）
   subjects: [], slots: [], importedMediaIds: [],
   checkins: [], aliases: {},
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: false },
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: false, theme: 'blue' },
 };
 const currentSemester = () => state.semesters.find(x => x.id === state.currentSemesterId) || state.semesters[0];
 const semPhotos = () => photosForSemester(photos, state.currentSemesterId);
@@ -824,7 +838,7 @@ function reminderPanelHtml() {
     </div>
     <p class="muted small">Android 版用系統定時通知，App 關閉、手機重開機後都會照常提醒，
     通知內容會列出當天的科目。若通知沒跳出來，請到手機設定把本 App 的電池用量設為「不受限制」
-    （三星裝置：設定 → 應用程式 → 課照整理 → 電池 → 不受限制）。</p>
+    （三星裝置：設定 → 應用程式 → 課匣 → 電池 → 不受限制）。</p>
   </div>`;
   }
   return `<div class="panel"><h2 style="margin-top:0">每日簽到提醒</h2>
@@ -856,6 +870,11 @@ function settingsHtml() {
       <button class="btn" id="setSemesterManage">學期管理（目前：${esc(currentSemester().name)}）</button>
     </div>
     <p class="muted small">每學期各自的課表、科目、照片與匯入紀錄；科目別名全域共用。切換學期在首頁上方。</p></div>
+  <div class="panel"><h2 style="margin-top:0">主題配色</h2>
+    <div class="theme-swatches">${THEMES.map(t => `<button class="theme-swatch ${normalizeTheme(state.settings.theme) === t.id ? 'active' : ''}" data-theme-id="${t.id}" aria-pressed="${normalizeTheme(state.settings.theme) === t.id}"><span class="dot" style="background:${t.swatch}"></span>${t.name}</button>`).join('')}
+      <button class="btn small" id="themeResetBtn">恢復預設</button></div>
+    <p class="muted small">配色僅套用於 App 介面內，不影響桌面圖示。</p>
+  </div>
   <div class="panel"><h2 style="margin-top:0">照片整理</h2>
     <p class="muted small">匯入時會用內容雜湊自動跳過重複照片。已經匯入的重複副本可以在這裡一次清掉：
     保留有星號／備註／手動分類的那張（資訊會合併，不遺失），其餘只刪 App 內副本，不動相簿原圖。</p>
@@ -941,7 +960,7 @@ function settingsHtml() {
       <li>不用相機、麥克風、位置、聯絡人。</li>
     </ul>
     <p class="small">程式碼公開在 GitHub，可以自己看它怎麼處理照片：
-    <a href="https://github.com/junjunsstudio/class-photo-organizer" target="_blank" rel="noopener">github.com/junjunsstudio/class-photo-organizer</a></p>
+    <a href="https://github.com/junjunsstudio/kexia" target="_blank" rel="noopener">github.com/junjunsstudio/kexia</a></p>
     <p class="small">目前版本 v${APP_VERSION}。新版 APK 用同一把簽名金鑰才能覆蓋安裝保留資料；下載時可以核對 Release 頁的 SHA-256。</p>
   </div>`;
 }
@@ -992,6 +1011,11 @@ async function setAlias(source, target) {
   return true;
 }
 function bindSettings() {
+  document.querySelectorAll('[data-theme-id]').forEach(b => b.onclick = async () => {
+    await applyTheme(b.dataset.themeId); render();
+  });
+  const themeReset = $('#themeResetBtn');
+  if (themeReset) themeReset.onclick = async () => { await applyTheme('blue'); render(); };
   document.querySelectorAll('input[name=importRange]').forEach(r => r.onchange = async () => {
     const customDate = document.querySelector('#rangeOptions .range-custom-date')?.value || '';
     state.settings.importRange = normalizeImportRange({ mode: r.value, customDate });
@@ -1113,7 +1137,7 @@ function bindSettings() {
   $('#backupRestoreBtn').onclick = () => $('#backupInput').click();
   $('#exportConfigBtn').onclick = () => {
     syncSemesterMirrors();
-    download('class-photo-organizer-config.json', JSON.stringify(buildConfigExport(state), null, 2), 'application/json');
+    download('kexia-config.json', JSON.stringify(buildConfigExport(state), null, 2), 'application/json');
   };
   $('#importConfigBtn').onclick = () => $('#configInput').click();
   $('#clearOcrBtn').onclick = async () => {
@@ -1154,10 +1178,10 @@ function exportReminderIcs() {
   const [h, m] = (state.settings.reminderTime || '20:00').split(':');
   const now = new Date();
   const dt = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}T${h}${m}00`;
-  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//class-photo-organizer//ZH', 'BEGIN:VEVENT',
-    `UID:${uid()}@class-photo-organizer`, `DTSTART:${dt}`, 'RRULE:FREQ=DAILY',
-    'SUMMARY:課照整理：每日簽到＋匯入今天的課堂照片', 'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY',
-    'DESCRIPTION:打開課照整理簽到，匯入今天拍的黑板/PPT 照片', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//kexia//ZH', 'BEGIN:VEVENT',
+    `UID:${uid()}@kexia`, `DTSTART:${dt}`, 'RRULE:FREQ=DAILY',
+    'SUMMARY:課匣：每日簽到＋匯入今天的課堂照片', 'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY',
+    'DESCRIPTION:打開課匣簽到，匯入今天拍的黑板/PPT 照片', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   download('daily-checkin-reminder.ics', ics, 'text/calendar');
   toast('已匯出 .ics，請用手機行事曆開啟加入');
 }
@@ -1775,6 +1799,7 @@ async function handleScheduleFile(file) {
         state.settings = { ...state.settings, ...cfg.settings,
           importRange: normalizeImportRange(cfg.settings.importRange ?? state.settings.importRange) };
       }
+      applyTheme(state.settings.theme, { save: false });
       if (cfg.importedMediaIds?.length) state.importedMediaIds = [...new Set([...(state.importedMediaIds || []), ...cfg.importedMediaIds])]; // 目前學期
       if (cfg.checkins.length) state.checkins = cfg.checkins;
       await saveState(); toast('匯入完成'); render(); return;
@@ -1878,7 +1903,7 @@ async function duplicateCleanup() {
 function backupFilename(encrypted, date = new Date()) {
   const p = n => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
-  return `課照整理備份-${stamp}.zip${encrypted ? '.enc' : ''}`;
+  return `課匣備份-${stamp}.zip${encrypted ? '.enc' : ''}`;
 }
 
 function exportBackupFlow() {
@@ -1987,7 +2012,7 @@ async function restoreBackupFlow(file) {
     }
     const zip = await parseZip(zipBlob);
     if (!zip.entries.has('manifest.json') || !zip.entries.has('data.json')) {
-      throw new Error('備份缺少 manifest.json / data.json，不是完整的課照整理備份');
+      throw new Error('備份缺少 manifest.json / data.json，不是完整的課匣備份');
     }
     const manifest = JSON.parse(await zip.readText('manifest.json'));
     const backup = validateBackupData(JSON.parse(await zip.readText('data.json')));
@@ -1997,7 +2022,7 @@ async function restoreBackupFlow(file) {
     lc();
     const { root, close } = openModal(`<h2>無法還原</h2>
       <p>${esc(err.message || String(err))}</p>
-      <p class="muted small">請確認選的是課照整理的完整備份檔（.zip 或 .zip.enc），且檔案沒有損壞。</p>
+      <p class="muted small">請確認選的是課匣的完整備份檔（.zip 或 .zip.enc），且檔案沒有損壞。</p>
       <div class="actions"><button class="btn primary" data-act="ok">好</button></div>`);
     root.querySelector('[data-act=ok]').onclick = close;
   }
@@ -2141,6 +2166,7 @@ async function runRestore(zip, backup, mode) {
       catch { failed++; }
     }
     loadSemesterMirrors();
+    applyTheme(state.settings.theme, { save: false });
     await saveState();
     progress.finish(restoreCancelled ? '還原已取消' : '還原完成',
       `新增 ${added} 項、跳過重複 ${skipped} 項${restoreCancelled ? '，未處理的沒有還原' : ''}`);
@@ -2202,7 +2228,7 @@ async function oneClickImport() {
   if (result.status === 'denied') {
     const { root, close } = openModal(`<h2>需要照片權限</h2>
       <p>一鍵匯入需要讀取相機相簿的權限，才能找出上課時間拍的照片。掃描只在本機進行，不上傳。</p>
-      <p class="muted small">請到手機「設定 → 應用程式 → 課照整理 → 權限 → 照片和影片」開啟允許，再回來按一次。
+      <p class="muted small">請到手機「設定 → 應用程式 → 課匣 → 權限 → 照片和影片」開啟允許，再回來按一次。
       也可以改用手動「匯入照片」選取。</p>
       <div class="actions"><button class="btn primary" data-act="ok">知道了</button></div>`);
     root.querySelector('[data-act=ok]').onclick = close;
@@ -3250,7 +3276,7 @@ async function loadDemo() {
 
 // 首次開啟
 function onboarding() {
-  const { root, close } = openModal(`<h2>歡迎使用課照整理</h2>
+  const { root, close } = openModal(`<h2>歡迎使用課匣</h2>
     <p>先匯入你的每週課表，之後匯入黑板／PPT 照片時，就會依拍攝時間自動分到對應科目。</p>
     <p class="muted small">照片與課表只存在這台裝置，不上傳、不需帳號。</p>
     <p class="muted small">注意：網頁版與 Android APK 的資料各自獨立、不互通。
@@ -3278,7 +3304,7 @@ setInterval(() => {
       && !state.checkins.includes(todayKey)) {
     state.settings.lastNotified = todayKey; saveState();
     if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('課照整理：每日簽到', { body: '匯入今天拍的課堂照片，順便複習重點吧！' });
+      new Notification('課匣：每日簽到', { body: '匯入今天拍的課堂照片，順便複習重點吧！' });
     } else toast('提醒：今天還沒簽到，匯入今天的課堂照片吧');
   }
 }, 30000);
@@ -3325,6 +3351,7 @@ async function init() {
   if (saved) state = { ...state, ...saved, settings: { ...state.settings, ...(saved.settings || {}) } };
   state.settings.importRange = normalizeImportRange(state.settings.importRange);
   Object.assign(state.settings, normalizeDataSafetySettings(state.settings));
+  applyTheme(state.settings.theme, { save: false });
   // 學期工作區遷移：舊版資料自動包成第一個學期「本學期」，不遺失
   const migrated = migrateToSemesters(saved || state);
   state.semesters = migrated.semesters;

@@ -1,4 +1,4 @@
-# 課照整理 Android 版
+# 課匣 Android 版
 
 WebView 外殼，內嵌 repo 根目錄的網頁版資產。原生橋接處理相簿掃描（一鍵匯入）、檔案選取、備份存檔；資產走虛擬來源 `https://appassets.androidplatform.net/`，ES modules 和 IndexedDB 才能離線運作。
 
@@ -20,7 +20,7 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 `build.sh` 會把 repo 根目錄的網頁資產同步進 `app/src/main/assets/www/`
 （並把內嵌副本的下載函式改接 Android 儲存橋接，網頁版原始碼不動），
 再以 aapt2／d8／zipalign／apksigner 打包簽名，輸出
-`class-photo-organizer-<版本>.apk`。
+`kexia-<版本>.apk`。
 
 可覆寫的環境變數：`WEB_DIR`（網頁資產來源，預設 repo 根目錄）、
 `KEYSTORE`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。

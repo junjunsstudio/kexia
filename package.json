@@ -1,8 +1,8 @@
 {
-  "name": "class-photo-organizer",
-  "version": "1.5.5",
+  "name": "kexia",
+  "version": "1.6.0",
   "private": true,
-  "description": "依課表自動分類課堂照片，資料只存在裝置本機",
+  "description": "課匣 KeXia：把每堂課，收進對的格子。依課表自動分類課堂照片，資料只存在裝置本機",
   "type": "module",
   "engines": {
     "node": ">=22"

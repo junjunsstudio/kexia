@@ -20,13 +20,13 @@
 //   新版走新 URL，舊 HTTP 快取自然過期；若未來改用 Cache Storage 存引擎，
 //   快取名必須帶引擎版本（如 pdfjs-4.2.67），activate 只保留目前版本、
 //   其餘同前綴舊版一併刪除。
-const CACHE = 'class-photo-organizer-shell-v18';
-// shell-hash: ed3a16aafd7a36e10b413fe58cec0f4d6559c440395e92ee8c16e0fad7ae5d93
+const CACHE = 'kexia-shell-v19';
+// shell-hash: c39a67e6dafa4a578e754fd07a1f3fec18727aaf645b7218a57f98d6354e56f3
 // 上面這行是外殼檔案的內容雜湊，測試會核對；改了外殼跑 npm run bump-shell。
 const SHELL = [
   '.', 'index.html', 'css/styles.css',
   'js/app.js', 'js/core.js', 'js/db.js', 'js/ocr.js', 'js/backup.js',
-  'manifest.webmanifest', 'icon.svg',
+  'manifest.webmanifest', 'icon-192.png',
 ];
 // 圖示 PNG 為加分項：個別 best-effort 快取，缺檔/404 不讓整個 install 失敗。
 const OPTIONAL_SHELL = ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];

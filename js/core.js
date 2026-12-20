@@ -364,7 +364,7 @@ export function buildConfigExport(state) {
   const { semesters, currentSemesterId } = migrateToSemesters(state);
   const current = semesters.find(x => x.id === currentSemesterId) || semesters[0];
   return {
-    app: 'class-photo-organizer', version: 2, exportedAt: new Date().toISOString(),
+    app: 'kexia', version: 2, exportedAt: new Date().toISOString(),
     semesters, currentSemesterId,
     // 舊版相容欄位：目前學期的科目/課表/匯入紀錄
     subjects: current.subjects, slots: current.slots,
@@ -790,6 +790,16 @@ export const BACKUP_REMINDER = {
 const DAY_MS = 86400000;
 const validTime = v => (Number.isFinite(v) && v > 0 ? v : null);
 const validCount = v => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+
+// 主題配色：只改 App 介面主色（--accent 等 CSS 變數），不影響桌面圖示。
+export const THEMES = [
+  { id: 'blue', name: '藍（預設）', swatch: '#3b82f6' },
+  { id: 'teal', name: '青綠', swatch: '#14b8a6' },
+  { id: 'amber', name: '琥珀橘', swatch: '#f59e0b' },
+  { id: 'violet', name: '紫羅蘭', swatch: '#8b5cf6' },
+  { id: 'rose', name: '玫瑰紅', swatch: '#f43f5e' },
+];
+export const normalizeTheme = v => (THEMES.some(t => t.id === v) ? v : 'blue');
 
 /** 正規化資料安全相關設定（舊版設定缺欄位時補預設，不遺失既有值）。 */
 export function normalizeDataSafetySettings(settings) {

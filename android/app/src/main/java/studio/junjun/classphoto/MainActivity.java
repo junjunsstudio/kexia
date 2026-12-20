@@ -56,7 +56,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * MVP WebView shell for the class-photo-organizer web app.
+ * MVP WebView shell for the kexia web app.
  * Bundled assets are served from a virtual https origin so ES modules,
  * IndexedDB and DOM storage behave like on the web. The only network use
  * is the web app's first-time OCR engine/model download.
@@ -596,10 +596,10 @@ public class MainActivity extends Activity {
         }
 
         private void ensureProgressChannel(NotificationManager nm) {
-            if (nm.getNotificationChannel(PROGRESS_CHANNEL_ID) != null) return;
+            // 重建同 ID 頻道可更新既有頻道名稱（改名用）
             // LOW: progress updates stay in the shade without sound/vibration.
             NotificationChannel channel = new NotificationChannel(
-                    PROGRESS_CHANNEL_ID, "處理進度",
+                    PROGRESS_CHANNEL_ID, "課匣處理進度",
                     NotificationManager.IMPORTANCE_LOW);
             channel.setDescription("匯入或處理照片、PDF 時的進度與完成通知");
             nm.createNotificationChannel(channel);

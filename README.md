@@ -1,10 +1,14 @@
-# 課照整理
+# 課匣 KeXia
+
+把每堂課，收進對的格子。
 
 上課拍的黑板和 PPT 照片跟日常照片混在一起，考前找照片很痛苦。這個 App 先設定好每週課表，匯入照片時看拍攝時間落在哪一節課，就自動丟進那個科目的資料夾。
 
 照片只存在自己手機裡，不上傳、不用註冊帳號。原本是做給自己用的，順便公開給有同樣困擾的人。
 
-[![Test](https://github.com/junjunsstudio/class-photo-organizer/actions/workflows/test.yml/badge.svg)](https://github.com/junjunsstudio/class-photo-organizer/actions/workflows/test.yml)
+為什麼叫課匣：匣是裝東西的盒子。圖示就是一個資料夾盒子，裡面分好課表的格子，上課拍的照片一張張收進對應科目的格子裡，不再跟日常照片混在一起。
+
+[![Test](https://github.com/junjunsstudio/kexia/actions/workflows/test.yml/badge.svg)](https://github.com/junjunsstudio/kexia/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 | 首頁 | 課表 | 一鍵匯入 | 備份 |
@@ -15,14 +19,11 @@
 
 ## 下載
 
-- Android APK：https://github.com/junjunsstudio/class-photo-organizer/releases/latest/download/class-photo-organizer-latest.apk （永遠是最新版）
-- 網頁版：https://junjunsstudio.github.io/class-photo-organizer/
+- Android APK：https://github.com/junjunsstudio/kexia/releases/latest/download/kexia-latest.apk （永遠是最新版）
+- 網頁版：https://junjunsstudio.github.io/kexia/
 
 裝 APK 時系統會問要不要允許「安裝未知應用程式」，要允許才能裝。Play Protect 可能跳掃描或警示，每台手機畫面不太一樣；不放心的話先核對 Release 頁的 SHA-256 再決定。這個 App 沒有經過 Google 認證，就是 GitHub 上自己發的。
 
-<img src="docs/screenshots/play-protect.png" alt="Play Protect 掃描畫面" width="360">
-
-安裝時 Play Protect 掃描的畫面（每台手機可能不太一樣）。這不代表 Google 認證，只是掃描沒發現問題。
 
 注意：網頁版和 APK 的資料是分開的，不會互通。先在網頁版試用、整理到一半才裝 APK，打開會是空的——這不是 bug，要用設定裡的「完整備份」匯出再到另一邊還原。
 

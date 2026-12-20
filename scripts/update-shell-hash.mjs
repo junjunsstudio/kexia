@@ -13,8 +13,8 @@ if (recordedShellHash(swSrc) === hash) {
 }
 
 let out = swSrc.replace(
-  /const CACHE = 'class-photo-organizer-shell-v(\d+)';/,
-  (_, n) => `const CACHE = 'class-photo-organizer-shell-v${Number(n) + 1}';`,
+  /const CACHE = 'kexia-shell-v(\d+)';/,
+  (_, n) => `const CACHE = 'kexia-shell-v${Number(n) + 1}';`,
 );
 if (out === swSrc) throw new Error('找不到 CACHE 版號，沒辦法自動 +1');
 

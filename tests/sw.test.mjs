@@ -82,11 +82,11 @@ test('message SKIP_WAITING 才切換', async () => {
 test('activate 刪舊外殼快取、保留 OCR/PDF 模組快取', async () => {
   const env = makeEnv(okFetch);
   await env.fire('install');
-  env.stores.set('class-photo-organizer-shell-v14', new Map());
+  env.stores.set('class-photo-organizer-shell-v18', new Map());
   env.stores.set('tesseract-cache', new Map());
   env.stores.set('pdfjs-4.2.67', new Map());
   await env.fire('activate');
-  assert.equal(env.stores.has('class-photo-organizer-shell-v14'), false);
+  assert.equal(env.stores.has('class-photo-organizer-shell-v18'), false);
   assert.equal(env.stores.has('tesseract-cache'), true);
   assert.equal(env.stores.has('pdfjs-4.2.67'), true);
 });

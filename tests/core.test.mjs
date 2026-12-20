@@ -8,7 +8,7 @@ import {
   normalizeImportRange, semesterStartDate, importRangeStartMs,
   isWithinImportRange, filterByImportRange,
   migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
-  toggleSelected, selectAllInList, isAllSelected,
+  toggleSelected, selectAllInList, isAllSelected, THEMES, normalizeTheme,
 } from '../js/core.js';
 
 // 2026-12-21 是週一（用本機時間建構，避免時區偏移）
@@ -465,7 +465,7 @@ test('設定 JSON v2 涵蓋學期；舊版 JSON 匯入相容', () => {
   assert.equal(back.subjects[0].name, '數學');
   // 舊版 v1：只有 subjects/slots → 包成一個本學期
   const legacy = parseConfigImport(JSON.stringify({
-    app: 'class-photo-organizer', version: 1,
+    app: 'class-photo-organizer', version: 1, // 改名前匯出的設定也要能匯入
     subjects: [{ id: 'eng', name: '英語文' }], slots, settings: {}, checkins: [], aliases: {},
     importedMediaIds: ['5'],
   }));
@@ -510,4 +510,11 @@ test('提醒內文：依當天科目去重排序，沒課用通用文案', () =>
     '匯入今天拍的課堂照片，順便複習重點吧！');
   const week = reminderBodiesByWeekday(slots, names);
   assert.deepEqual(Object.keys(week), ['1', '2', '3', '4', '5', '6', '7']);
+});
+
+test('主題配色正規化（舊備份缺 theme 補預設藍）', () => {
+  assert.equal(THEMES.length, 5);
+  assert.equal(normalizeTheme('teal'), 'teal');
+  assert.equal(normalizeTheme(undefined), 'blue');
+  assert.equal(normalizeTheme('不存在'), 'blue');
 });

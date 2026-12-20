@@ -1,5 +1,10 @@
 # 更新紀錄
 
+## v1.6.0 — 2026-12-20
+
+- 改名為「課匣 KeXia」，換新圖示。資料、備份還原、覆蓋安裝都不受影響，舊備份檔照樣能還原。
+- 設定加主題配色（藍、青綠、琥珀橘、紫羅蘭、玫瑰紅），只改 App 介面顏色。
+
 ## v1.5.5 — 2026-12-20
 
 - PDF 閱讀加全螢幕：頁面佔滿螢幕寫字，工具列和翻頁變浮動的、可以收合，右上角退出。Android 版會連系統列一起藏起來。
@@ -15,7 +20,7 @@
 - 網頁版有新版時跳更新提示，點了才切換，避免新舊檔案混在一起。
 - 補 PWA 的 PNG 圖示（192/512/maskable），iOS 加主畫面比較正常。
 - CI 加最小權限、timeout，actions 升到 v7（舊版有 Node 20 棄用警告）。
-- 加 SECURITY.md；Play Protect 的說明改成依裝置畫面為準。Release 開始附固定檔名 `class-photo-organizer-latest.apk`。
+- 加 SECURITY.md；Play Protect 的說明改成依裝置畫面為準。Release 開始附固定檔名 `kexia-latest.apk`。
 
 ## v1.5.2 — 2026-12-20
 

@@ -1,10 +1,10 @@
 # 安全政策
 
-只修最新版。回報前先更新到 [最新 Release](https://github.com/junjunsstudio/class-photo-organizer/releases/latest) 看問題還在不在。
+只修最新版。回報前先更新到 [最新 Release](https://github.com/junjunsstudio/kexia/releases/latest) 看問題還在不在。
 
 ## 回報漏洞
 
-一般 bug 開 [Issue](https://github.com/junjunsstudio/class-photo-organizer/issues) 就好。
+一般 bug 開 [Issue](https://github.com/junjunsstudio/kexia/issues) 就好。
 
 安全問題（例如資料可能被其他網站讀到、備份加密能繞過）不要直接貼細節在公開 Issue。優先用 repo 的 Security → Report a vulnerability（如果有開）；沒開的話開 Issue 只寫「有安全問題想私下回報」，等回覆再給細節。
 

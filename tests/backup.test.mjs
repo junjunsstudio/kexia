@@ -98,7 +98,10 @@ test('備份資料組裝與驗證（縮圖不入備份、metadata 完整）', ()
   const validated = validateBackupData(JSON.parse(JSON.stringify(data)));
   assert.equal(validated.photos.length, 2);
   assert.equal(validated.photos[1].subjectIds.length, 2); // 雙標籤保留
-  assert.throws(() => validateBackupData({ format: 'other' }), /不是課照整理/);
+  assert.throws(() => validateBackupData({ format: 'other' }), /不是課匣/);
+  // 改名前匯出的備份（舊 format）照樣能還原
+  const legacy = validateBackupData({ ...JSON.parse(JSON.stringify(data)), format: 'class-photo-organizer-backup' });
+  assert.equal(legacy.photos.length, 2);
   assert.throws(() => validateBackupData({ ...data, version: 99 }), /比目前 App 新/);
 });
 

@@ -139,9 +139,9 @@ public final class ReminderHelper {
     static void ensureChannel(Context ctx) {
         NotificationManager nm =
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null || nm.getNotificationChannel(CHANNEL_ID) != null) return;
+        if (nm == null) return; // 重建同 ID 頻道可更新既有頻道名稱（改名用）
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "每日簽到提醒", NotificationManager.IMPORTANCE_DEFAULT);
+                CHANNEL_ID, "課匣每日簽到", NotificationManager.IMPORTANCE_DEFAULT);
         channel.setDescription("每天定時提醒簽到、匯入課堂照片與複習重點");
         nm.createNotificationChannel(channel);
     }
@@ -178,7 +178,7 @@ public final class ReminderHelper {
                 : bodyForToday(ctx);
         Notification notification = new Notification.Builder(ctx, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("課照整理：每日簽到")
+                .setContentTitle("課匣：每日簽到")
                 .setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setContentIntent(content)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the 課照整理 APK with aapt2/d8/apksigner (no Gradle).
+# Build the 課匣 APK with aapt2/d8/apksigner (no Gradle).
 # Requirements: JDK 17, Android SDK platform 34 + build-tools 34.0.0, python3, zip.
 # Env overrides: JAVA_HOME, ANDROID_SDK_ROOT (or ANDROID_HOME), WEB_DIR, KEYSTORE,
 # KEYSTORE_PASSWORD / KEY_PASSWORD (default: standard Android debug values).
@@ -22,7 +22,7 @@ mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$BUILD/res"
 WWW="$APP/assets/www"
 rm -rf "$WWW"
 mkdir -p "$WWW/css" "$WWW/js"
-cp "$WEB/index.html" "$WEB/manifest.webmanifest" "$WEB/icon.svg" "$WEB/icon-192.png" "$WWW/"
+cp "$WEB/index.html" "$WEB/manifest.webmanifest" "$WEB/icon-192.png" "$WWW/"
 cp "$WEB/css/styles.css" "$WWW/css/"
 cp "$WEB/js/app.js" "$WEB/js/core.js" "$WEB/js/db.js" "$WEB/js/ocr.js" "$WEB/js/backup.js" "$WWW/js/"
 
@@ -103,8 +103,8 @@ PY
   --java "$BUILD/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 12 \
-  --version-name 1.5.5 \
+  --version-code 13 \
+  --version-name 1.6.0 \
   "$BUILD/res/res.zip"
 
 # --- Java -> dex ---
@@ -123,10 +123,10 @@ KEYSTORE="${KEYSTORE:-$ROOT/debug.keystore}"
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -keystore "$KEYSTORE" -storepass "${KEYSTORE_PASSWORD:-android}" -keypass "${KEY_PASSWORD:-android}" \
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=class-photo-organizer,C=TW"
+    -dname "CN=Android Debug,O=kexia,C=TW"
 fi
 
-OUT="$ROOT/class-photo-organizer-1.5.5.apk"
+OUT="$ROOT/kexia-1.6.0.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASSWORD:-android}" --key-pass "pass:${KEY_PASSWORD:-android}" \
   --out "$OUT" "$BUILD/aligned.apk"
 

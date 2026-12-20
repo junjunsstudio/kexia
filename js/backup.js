@@ -9,7 +9,9 @@ import {
   normalizeAnnotations, mergeAnnotations,
 } from './core.js';
 
-export const BACKUP_FORMAT = 'class-photo-organizer-backup';
+export const BACKUP_FORMAT = 'kexia-backup';
+// 改名前匯出的備份 format，驗證時一併接受（還原相容）。
+const LEGACY_BACKUP_FORMAT = 'class-photo-organizer-backup';
 // v1：只有照片（項目無 type/title/pageCount）；v2：項目帶 type/title/pageCount，可含 PDF 筆記。
 // 還原接受 v1 與 v2（v1 項目補 type:'photo'），>2 拒絕（舊版 App 讀到 v2 也會以同理拒絕）。
 export const BACKUP_FORMAT_VERSION = 2;
@@ -355,7 +357,9 @@ export function buildBackupData({ state, photos, appVersion, exportedAt = new Da
  */
 export function validateBackupData(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('備份資料格式不正確');
-  if (raw.format !== BACKUP_FORMAT) throw new Error('這不是課照整理的備份檔（format 不符）');
+  if (raw.format !== BACKUP_FORMAT && raw.format !== LEGACY_BACKUP_FORMAT) {
+    throw new Error('這不是課匣的備份檔（format 不符）');
+  }
   if (typeof raw.version === 'number' && raw.version > BACKUP_FORMAT_VERSION) {
     throw new Error(`備份格式版本 v${raw.version} 比目前 App 新，請先更新 App 再還原`);
   }

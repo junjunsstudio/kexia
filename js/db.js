@@ -1,6 +1,7 @@
 // 本機儲存：IndexedDB 優先；不可用時退回記憶體暫存（呼叫端須顯示提示）。
 // 照片本體（Blob）只存在使用者裝置，永不上傳。
 
+// 資料庫名是內部識別碼，改名會讓既有使用者資料消失，維持原值不跟著品牌改。
 const DB_NAME = 'class-photo-organizer';
 const DB_VERSION = 1;
 
