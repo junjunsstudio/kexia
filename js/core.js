@@ -778,3 +778,56 @@ export function reminderBodiesByWeekday(slots, subjectsById) {
   for (let wd = 1; wd <= 7; wd++) out[wd] = reminderBodyForWeekday(slots, subjectsById, wd);
   return out;
 }
+
+// ---------- 資料安全：備份提醒 ----------
+// 照片與 PDF 只存在本機，完整備份是唯一救回手段；提醒節奏要克制，不煩人。
+export const BACKUP_REMINDER = {
+  staleDays: 14,        // 超過 14 天未備份（且有資料）提醒
+  newItems: 50,         // 備份後新增 >= 50 項提醒
+  neverItems: 20,       // 從未備份且已有 >= 20 項提醒
+  snoozeDays: 3,        // 「稍後提醒」3 天內不再顯示
+};
+const DAY_MS = 86400000;
+const validTime = v => (Number.isFinite(v) && v > 0 ? v : null);
+const validCount = v => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+
+/** 正規化資料安全相關設定（舊版設定缺欄位時補預設，不遺失既有值）。 */
+export function normalizeDataSafetySettings(settings) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  return {
+    backupReminderEnabled: s.backupReminderEnabled !== false,
+    lastBackupAt: validTime(s.lastBackupAt),
+    lastBackupItemCount: validCount(s.lastBackupItemCount),
+    backupReminderSnoozedUntil: validTime(s.backupReminderSnoozedUntil),
+    transferNoticeDismissed: !!s.transferNoticeDismissed,
+  };
+}
+
+/**
+ * 是否該顯示備份提醒。
+ * input: {now, totalItems, lastBackupAt, lastBackupItemCount, snoozedUntil, enabled}
+ * 回傳 {show, reason:'never'|'stale'|'many-new'|null, newItems, daysSinceBackup}
+ * 還原不算備份：呼叫端只在匯出備份成功時更新 lastBackupAt。
+ */
+export function backupReminderStatus(input = {}) {
+  const now = Number.isFinite(input.now) ? input.now : Date.now();
+  const total = validCount(input.totalItems);
+  const last = validTime(input.lastBackupAt);
+  const newItems = last ? Math.max(0, total - validCount(input.lastBackupItemCount)) : total;
+  const daysSinceBackup = last ? Math.max(0, Math.floor((now - last) / DAY_MS)) : null;
+  const none = { show: false, reason: null, newItems, daysSinceBackup };
+  if (input.enabled === false) return none;
+  if (validTime(input.snoozedUntil) && input.snoozedUntil > now) return none;
+  if (!total) return none;
+  if (!last) {
+    return total >= BACKUP_REMINDER.neverItems
+      ? { show: true, reason: 'never', newItems, daysSinceBackup } : none;
+  }
+  if (newItems >= BACKUP_REMINDER.newItems) {
+    return { show: true, reason: 'many-new', newItems, daysSinceBackup };
+  }
+  if (now - last > BACKUP_REMINDER.staleDays * DAY_MS) {
+    return { show: true, reason: 'stale', newItems, daysSinceBackup };
+  }
+  return none;
+}

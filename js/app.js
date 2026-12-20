@@ -9,6 +9,7 @@ import {
   toggleSelected, selectAllInList, isAllSelected,
   nextReminderDate, reminderBodiesByWeekday,
   isPdfFile, pdfTitleFromName, isPdfItem,
+  backupReminderStatus, normalizeDataSafetySettings, BACKUP_REMINDER,
 } from './core.js';
 import * as db from './db.js';
 import {
@@ -19,7 +20,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.5.2';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -30,7 +31,7 @@ let state = {
   // 目前學期的鏡像參照（與 semesters 內同一份資料，方便既有邏輯直接用）
   subjects: [], slots: [], importedMediaIds: [],
   checkins: [], aliases: {},
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } },
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: false },
 };
 const currentSemester = () => state.semesters.find(x => x.id === state.currentSemesterId) || state.semesters[0];
 const semPhotos = () => photosForSemester(photos, state.currentSemesterId);
@@ -230,6 +231,46 @@ function slotSummary(subjectId) {
   return list.slice(0, 3).map(s => `${WEEKDAY_NAMES[s.weekday - 1]} ${s.start}`).join('、')
     + (list.length > 3 ? ` 等 ${list.length} 堂` : '');
 }
+// ---------- 資料安全：備份提醒 / 資料隔離提示 ----------
+let persistState = null; // {supported, persisted}，init 時請求後填入
+function lastBackupLabel() {
+  const at = state.settings.lastBackupAt;
+  return at ? fmtDateTime(at) : '尚未備份';
+}
+function backupReminderCardHtml() {
+  const r = backupReminderStatus({
+    now: Date.now(), totalItems: photos.length,
+    lastBackupAt: state.settings.lastBackupAt,
+    lastBackupItemCount: state.settings.lastBackupItemCount,
+    snoozedUntil: state.settings.backupReminderSnoozedUntil,
+    enabled: state.settings.backupReminderEnabled,
+  });
+  if (!r.show) return '';
+  const why = r.reason === 'never'
+    ? `你已有 ${photos.length} 項照片／PDF 筆記，還沒做過完整備份。`
+    : r.reason === 'many-new'
+      ? `上次備份（${lastBackupLabel()}）之後又新增了 ${r.newItems} 項。`
+      : `上次備份是 ${lastBackupLabel()}（${r.daysSinceBackup} 天前）。`;
+  return `<div class="alert-card" role="alert">
+    <strong>建議做一次完整備份</strong>
+    <p>${why}照片與筆記只存在這台裝置，清除資料或解除安裝就會消失；完整備份是唯一的救回方式。</p>
+    <div class="row">
+      <button class="btn primary" id="backupReminderNowBtn">立即備份</button>
+      <button class="btn" id="backupReminderSnoozeBtn">稍後提醒（${BACKUP_REMINDER.snoozeDays} 天後）</button>
+    </div></div>`;
+}
+function transferNoticeCardHtml() {
+  if (state.settings.transferNoticeDismissed) return '';
+  if (photos.length || state.subjects.length) return ''; // 只在首次/資料為空時提示
+  return `<div class="alert-card info">
+    <strong>資料存在哪裡？</strong>
+    <p>網頁版與 Android APK 的資料各自獨立、不互通（分別存在各自的本機儲存）。
+    如果你先用網頁版整理、之後才裝 APK，打開會是空的，不是壞掉。
+    換裝置或換版本時，用「完整備份」匯出備份檔，再到另一邊還原即可轉移。</p>
+    <div class="row">
+      <button class="btn" id="transferNoticeDismissBtn">知道了，不再顯示</button>
+    </div></div>`;
+}
 function homeHtml() {
   const mine = semPhotos();
   const archived = mine.filter(p => p.subjectIds.length).length;
@@ -261,6 +302,7 @@ function homeHtml() {
     <button class="btn small" id="semesterManageBtn">學期管理</button>
     <span class="muted small">每學期各自的課表、科目與照片；匯入作用於目前學期。</span>
   </div>
+  ${backupReminderCardHtml()}${transferNoticeCardHtml()}
   <div class="stats">
     <div class="stat"><b>${visibleSubjects().length}</b><span>科目資料夾</span></div>
     <div class="stat"><b>${archived}</b><span>已歸檔項目</span></div>
@@ -306,6 +348,17 @@ function bindHome() {
   const search = $('#search');
   search.oninput = () => { ui.search = search.value; const pos = search.selectionStart; render();
     const s2 = $('#search'); s2.focus(); s2.setSelectionRange(pos, pos); };
+  const bkNow = $('#backupReminderNowBtn'); if (bkNow) bkNow.onclick = exportBackupFlow;
+  const bkSnooze = $('#backupReminderSnoozeBtn');
+  if (bkSnooze) bkSnooze.onclick = async () => {
+    state.settings.backupReminderSnoozedUntil = Date.now() + BACKUP_REMINDER.snoozeDays * 86400000;
+    await saveState(); toast(`${BACKUP_REMINDER.snoozeDays} 天後再提醒備份`); render();
+  };
+  const tnDismiss = $('#transferNoticeDismissBtn');
+  if (tnDismiss) tnDismiss.onclick = async () => {
+    state.settings.transferNoticeDismissed = true;
+    await saveState(); render();
+  };
   $('#oneClickImportBtn').onclick = oneClickImport;
   $('#importPdfBtn').onclick = () => $('#pdfInput').click();
   bindPhotoGrid();
@@ -838,6 +891,8 @@ function settingsHtml() {
         <span style="display:block"><strong>${label}</strong><span>${desc}</span></span></label>`).join('')}
     <p class="muted small">只影響之後匯入的照片。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
     <div class="kv"><span>本機儲存用量</span><strong id="storageUsage">計算中…</strong></div>
+    <div class="kv"><span>持久儲存保護</span><strong id="persistStatus">檢查中…</strong></div>
+    <p class="muted small" id="persistHint" hidden></p>
     <div class="kv"><span>照片 / PDF 筆記占用</span><strong>${fmtBytes(photos.filter(x => !isPdfItem(x)).reduce((n, x) => n + (x.blob?.size || 0), 0))} / ${fmtBytes(photos.filter(isPdfItem).reduce((n, x) => n + (x.blob?.size || 0), 0))}（${photos.filter(isPdfItem).length} 份 PDF）</strong></div>
   </div>
   ${reminderPanelHtml()}
@@ -854,10 +909,16 @@ function settingsHtml() {
   <div class="panel"><h2 style="margin-top:0">完整備份／還原</h2>
     <p class="muted small">把<strong>全部學期、課表、科目、設定與照片原圖</strong>打包成單一備份檔，
     換手機或資料遺失時可完整還原。目前共 ${photos.length} 項（照片 ${photos.filter(x => !isPdfItem(x)).length} 張、PDF ${photos.filter(isPdfItem).length} 份，約 ${fmtBytes(photos.reduce((n, p) => n + (p.blob?.size || 0), 0))}）、${state.semesters.length} 個學期。</p>
+    <div class="kv"><span>上次備份</span><strong>${lastBackupLabel()}${state.settings.lastBackupAt ? `（當時 ${state.settings.lastBackupItemCount} 項）` : ''}</strong></div>
     <div class="row">
       <button class="btn primary" id="backupExportBtn">匯出完整備份</button>
       <button class="btn" id="backupRestoreBtn">從備份還原</button>
     </div>
+    <label class="check-row"><input type="checkbox" id="backupReminderToggle" ${state.settings.backupReminderEnabled ? 'checked' : ''}>
+      <span>備份提醒（超過 ${BACKUP_REMINDER.staleDays} 天未備份、備份後新增 ${BACKUP_REMINDER.newItems} 項，或從未備份且已有 ${BACKUP_REMINDER.neverItems} 項時，首頁提醒）</span></label>
+    <p class="muted small"><strong>換裝置／換版本轉移：</strong>網頁版與 Android APK 資料各自獨立、不互通。
+    ① 在舊裝置／舊版本按「匯出完整備份」存好備份檔；② 把備份檔傳到新裝置；
+    ③ 在新裝置／新版本按「從備份還原」選該檔案（覆蓋還原可完整搬移）。</p>
     <p class="muted small">⚠️ 備份檔含你的全部照片與 PDF 筆記，請妥善保管，不要傳給不信任的人。
     匯出時可勾選密碼加密（AES-256），但忘記密碼將無法還原。</p>
   </div>
@@ -979,6 +1040,31 @@ function bindSettings() {
   document.querySelectorAll('input[name=quality]').forEach(r => r.onchange = async () => {
     state.settings.quality = r.value; await saveState(); toast('照片保存方式已更新');
   });
+  (async () => {
+    const el = $('#persistStatus'), hint = $('#persistHint');
+    if (!el) return;
+    if (isAndroidApp()) {
+      el.textContent = '已受保護（App 私有儲存）';
+      if (hint) { hint.hidden = false;
+        hint.textContent = 'Android 版資料存在 App 私有空間，不會被瀏覽器自動回收；但解除安裝或清除 App 資料仍會刪除，請定期完整備份。'; }
+      return;
+    }
+    if (!persistState) persistState = await db.requestPersistentStorage();
+    if (!document.body.contains(el)) return;
+    if (!persistState.supported) {
+      el.textContent = '此環境不支援';
+      if (hint) { hint.hidden = false;
+        hint.textContent = '這個瀏覽器不支援持久儲存請求，空間不足時資料可能被系統回收。建議安裝 Android APK，或定期做完整備份。'; }
+    } else if (persistState.persisted) {
+      el.textContent = '已受保護';
+      if (hint) { hint.hidden = false;
+        hint.textContent = '系統不會在空間壓力下自動回收本 App 的資料；但清除網站資料仍會刪除，請定期完整備份。'; }
+    } else {
+      el.textContent = '未受保護';
+      if (hint) { hint.hidden = false;
+        hint.textContent = '尚未取得持久儲存保護，空間不足時資料可能被系統回收。把本頁加入主畫面、或改用 Android APK，較不易被回收；也請定期做完整備份。'; }
+    }
+  })();
   db.storageEstimate().then(est => {
     const el = $('#storageUsage'); if (!el) return;
     if (!est || !est.quota) { el.textContent = '此瀏覽器無法估計'; return; }
@@ -1023,6 +1109,11 @@ function bindSettings() {
   };
   const icsBtn = $('#icsBtn');
   if (icsBtn) icsBtn.onclick = exportReminderIcs;
+  $('#backupReminderToggle').onchange = async e => {
+    state.settings.backupReminderEnabled = e.target.checked;
+    await saveState();
+    toast(e.target.checked ? '備份提醒已開啟' : '備份提醒已關閉（仍建議定期備份）');
+  };
   $('#backupExportBtn').onclick = exportBackupFlow;
   $('#backupRestoreBtn').onclick = () => $('#backupInput').click();
   $('#exportConfigBtn').onclick = () => {
@@ -1040,7 +1131,7 @@ function bindSettings() {
     photos = []; urlCache.clear();
     state = { semesters: [{ id: 'semester-1', name: '本學期', subjects: [], slots: [], importedMediaIds: [] }],
       currentSemesterId: 'semester-1', subjects: [], slots: [], importedMediaIds: [],
-      checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: true, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' } } };
+      checkins: [], aliases: {}, settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: true, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: true } };
     loadSemesterMirrors();
     await saveState(); toast('已清空'); navigate('home');
   };
@@ -1056,6 +1147,7 @@ function downloadBlob(filename, blob) {
   a.href = URL.createObjectURL(blob);
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return true; // Android 版由 build.sh 換成橋接寫入，回傳是否真的存好
 }
 function fmtBytes(n) {
   if (!Number.isFinite(n) || n <= 0) return '0 B';
@@ -1827,6 +1919,14 @@ function exportBackupFlow() {
       if (password !== root.querySelector('#bkPw2').value) return toast('兩次密碼不一致');
     }
     close();
+    const prevBackupMark = {
+      at: state.settings.lastBackupAt, count: state.settings.lastBackupItemCount,
+      snoozed: state.settings.backupReminderSnoozedUntil,
+    };
+    // 先標記，讓備份檔內的設定也帶著這次備份時間；失敗/取消時還原標記
+    state.settings.lastBackupAt = Date.now();
+    state.settings.lastBackupItemCount = photos.length;
+    state.settings.backupReminderSnoozedUntil = null;
     const progress = startProgress({ title: '正在打包完整備份', total: photos.length });
     const status = { set textContent(v) { progress.update(progressDone, v); } };
     let progressDone = 0;
@@ -1854,10 +1954,20 @@ function exportBackupFlow() {
         blob = await encryptBackupBlob(blob, password);
       }
       const filename = backupFilename(encrypted);
+      const saved = await downloadBlob(filename, blob);
+      if (saved === false) throw new Error('__save_cancelled__');
+      await saveState();
       progress.finish('備份打包完成', `${filename}（${fmtBytes(blob.size)}）`);
-      downloadBlob(filename, blob);
       toast(`備份完成：${filename}（${fmtBytes(blob.size)}）`);
+      render();
     } catch (err) {
+      state.settings.lastBackupAt = prevBackupMark.at;
+      state.settings.lastBackupItemCount = prevBackupMark.count;
+      state.settings.backupReminderSnoozedUntil = prevBackupMark.snoozed;
+      if (err.message === '__save_cancelled__') {
+        progress.finish('備份未儲存', '沒有存下備份檔');
+        return;
+      }
       if (err.message === '__cancelled__') {
         progress.finish('備份已取消', '沒有產生備份檔');
         toast('備份已取消');
@@ -3095,6 +3205,8 @@ function onboarding() {
   const { root, close } = openModal(`<h2>歡迎使用課照整理</h2>
     <p>先匯入你的每週課表，之後匯入黑板／PPT 照片時，就會依拍攝時間自動分到對應科目。</p>
     <p class="muted small">照片與課表只存在這台裝置，不上傳、不需帳號。</p>
+    <p class="muted small">注意：網頁版與 Android APK 的資料各自獨立、不互通。
+    之後換裝置或換版本，用設定裡的「完整備份」匯出再還原即可轉移。</p>
     <div class="field"><button class="btn primary" id="obImage" style="width:100%">從課表圖片匯入</button></div>
     <div class="field"><button class="btn" id="obFile" style="width:100%">從 CSV／JSON 匯入</button></div>
     <div class="field"><button class="btn" id="obManual" style="width:100%">手動填課表</button></div>
@@ -3128,6 +3240,7 @@ async function init() {
   const saved = await db.kvGet('state');
   if (saved) state = { ...state, ...saved, settings: { ...state.settings, ...(saved.settings || {}) } };
   state.settings.importRange = normalizeImportRange(state.settings.importRange);
+  Object.assign(state.settings, normalizeDataSafetySettings(state.settings));
   // 學期工作區遷移：舊版資料自動包成第一個學期「本學期」，不遺失
   const migrated = migrateToSemesters(saved || state);
   state.semesters = migrated.semesters;
@@ -3139,6 +3252,8 @@ async function init() {
   for (const changed of assigned.changed) await db.photoPut(changed);
   if (saved && !saved.semesters) await saveState(); // 寫回遷移後的結構
   if (db.usingMemoryFallback) $('#memoryNotice').hidden = false;
+  // 請求持久儲存（防系統回收本機資料）；失敗不影響使用，狀態顯示在設定頁
+  db.requestPersistentStorage().then(r => { persistState = r; }).catch(() => {});
   syncNativeReminder(false); // 更新整週通知內文並重排（不請求權限）
   navigate('home');
   if (hasNativeReminder()) {

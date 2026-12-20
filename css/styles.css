@@ -527,3 +527,13 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .progress-banner-main strong{display:block;font-size:.95rem}
 .progress-banner .progress{margin-top:.45rem}
 @media(min-width:700px){.progress-banner{bottom:24px}}
+
+/* ---------- 資料安全提醒卡（備份提醒 / 資料隔離提示） ---------- */
+.alert-card{
+  background:var(--warn-bg);border:1px solid rgba(229,198,91,.45);color:#f0d98c;
+  border-radius:var(--radius);padding:.85rem .95rem;margin-bottom:.85rem;
+}
+.alert-card.info{background:var(--surface);border-color:var(--border);color:var(--text)}
+.alert-card strong{display:block;font-size:1rem;margin-bottom:.3rem}
+.alert-card p{margin:.25rem 0 .6rem;font-size:.9rem;line-height:1.6}
+.alert-card .row{display:flex;gap:.55rem;flex-wrap:wrap}

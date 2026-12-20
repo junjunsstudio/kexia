@@ -75,3 +75,23 @@ export async function storageEstimate() {
   } catch { /* 不支援就回 null */ }
   return null;
 }
+
+/**
+ * 請求持久儲存：讓瀏覽器不要在空間壓力下自動回收本機資料。
+ * 回傳 {supported, persisted}；不支援或被拒都誠實回報，不丟例外。
+ * 注意：持久儲存防的是系統自動回收，防不了使用者清除資料/解除安裝。
+ */
+export async function requestPersistentStorage() {
+  try {
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+      return { supported: false, persisted: false };
+    }
+    if (typeof navigator.storage.persisted === 'function'
+        && await navigator.storage.persisted()) {
+      return { supported: true, persisted: true };
+    }
+    return { supported: true, persisted: !!(await navigator.storage.persist()) };
+  } catch {
+    return { supported: false, persisted: false };
+  }
+}

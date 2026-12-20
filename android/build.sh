@@ -60,13 +60,14 @@ old_blob = """function downloadBlob(filename, blob) {
   a.href = URL.createObjectURL(blob);
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return true; // Android 版由 build.sh 換成橋接寫入，回傳是否真的存好
 }"""
 new_blob = """async function downloadBlob(filename, blob) {
   // Android: chunked bridge write (large backup ZIP must not become one base64 string)
   if (window.AndroidBridge && AndroidBridge.saveFileBegin) {
     const ready = new Promise(res => { window.__saveFileReady = res; });
     AndroidBridge.saveFileBegin(filename, blob.type || 'application/octet-stream');
-    if (!await ready) { toast('已取消儲存'); return; }
+    if (!await ready) { toast('已取消儲存'); return false; }
     const done = new Promise(res => { window.__saveFileDone = res; });
     const CHUNK = 384 * 1024;
     for (let off = 0; off < blob.size; off += CHUNK) {
@@ -78,13 +79,14 @@ new_blob = """async function downloadBlob(filename, blob) {
       AndroidBridge.saveFileChunk(btoa(bin));
     }
     AndroidBridge.saveFileEnd();
-    if (!await done) toast('儲存失敗，請換個位置再試');
-    return;
+    if (!await done) { toast('儲存失敗，請換個位置再試'); return false; }
+    return true;
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return true;
 }"""
 assert old_blob in src, "downloadBlob() not found; web app changed, update build.sh patch"
 open(path, "w", encoding="utf-8").write(src.replace(old_blob, new_blob))
@@ -101,8 +103,8 @@ PY
   --java "$BUILD/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 8 \
-  --version-name 1.5.1 \
+  --version-code 9 \
+  --version-name 1.5.2 \
   "$BUILD/res/res.zip"
 
 # --- Java -> dex ---
@@ -124,7 +126,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=Android Debug,O=class-photo-organizer,C=TW"
 fi
 
-OUT="$ROOT/class-photo-organizer-1.5.1.apk"
+OUT="$ROOT/class-photo-organizer-1.5.2.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASSWORD:-android}" --key-pass "pass:${KEY_PASSWORD:-android}" \
   --out "$OUT" "$BUILD/aligned.apk"
 
