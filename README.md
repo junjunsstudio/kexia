@@ -18,12 +18,13 @@
 ## 下載與使用
 
 - **Android APK（最新版）**：https://github.com/junjunsstudio/class-photo-organizer/releases/latest
+- **APK 固定直鏈（永遠指向最新版）**：https://github.com/junjunsstudio/class-photo-organizer/releases/latest/download/class-photo-organizer-latest.apk
 - **網頁版（不用安裝）**：https://junjunsstudio.github.io/class-photo-organizer/
 
 ### 安裝說明（Android）
 
 1. 從上方連結下載 APK，點開安裝；系統詢問時允許「安裝未知應用程式」。
-2. 安裝時 Google Play 安全防護（Play Protect）會掃描這個應用程式，並顯示「這個應用程式應該沒有問題」，可以繼續安裝。
+2. 安裝時 Google Play 安全防護（Play Protect）可能會掃描這個應用程式；不同 Android 版本與品牌顯示的畫面可能不同。若跳出掃描或警示，請確認 APK 是從上方官方連結下載、並核對 Release 頁公布的 SHA-256 後，再決定是否繼續安裝。本 App 未經 Google 官方認證或背書。
 3. 打開 App，先匯入課表，再匯入照片。
 
 網頁版與 APK 版資料各自獨立（存在各自的本機儲存），換裝置或換版本前建議先用「完整備份」匯出再還原。

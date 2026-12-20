@@ -22,7 +22,7 @@ mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$BUILD/res"
 WWW="$APP/assets/www"
 rm -rf "$WWW"
 mkdir -p "$WWW/css" "$WWW/js"
-cp "$WEB/index.html" "$WEB/manifest.webmanifest" "$WEB/icon.svg" "$WWW/"
+cp "$WEB/index.html" "$WEB/manifest.webmanifest" "$WEB/icon.svg" "$WEB/icon-192.png" "$WWW/"
 cp "$WEB/css/styles.css" "$WWW/css/"
 cp "$WEB/js/app.js" "$WEB/js/core.js" "$WEB/js/db.js" "$WEB/js/ocr.js" "$WEB/js/backup.js" "$WWW/js/"
 
@@ -103,8 +103,8 @@ PY
   --java "$BUILD/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 9 \
-  --version-name 1.5.2 \
+  --version-code 10 \
+  --version-name 1.5.3 \
   "$BUILD/res/res.zip"
 
 # --- Java -> dex ---
@@ -126,7 +126,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=Android Debug,O=class-photo-organizer,C=TW"
 fi
 
-OUT="$ROOT/class-photo-organizer-1.5.2.apk"
+OUT="$ROOT/class-photo-organizer-1.5.3.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASSWORD:-android}" --key-pass "pass:${KEY_PASSWORD:-android}" \
   --out "$OUT" "$BUILD/aligned.apk"
 

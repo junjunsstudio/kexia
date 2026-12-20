@@ -20,4 +20,7 @@ android/app/src/main/assets/www/*
 !android/app/src/main/assets/www/.gitkeep
 # 例外：文件截圖與 Android 啟動圖示
 !docs/screenshots/*.png
+!icon-192.png
+!icon-512.png
+!icon-maskable-512.png
 !android/app/src/main/res/**/ic_launcher.png

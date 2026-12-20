@@ -8,6 +8,7 @@
 <title>課照整理 Class Photo Organizer</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -53,6 +54,14 @@
     <div class="progress"><i id="progressBar" style="width:0%"></i></div>
   </div>
   <button class="btn small" id="progressCancelBtn">取消</button>
+</div>
+<div id="updateBanner" class="progress-banner" hidden role="status" aria-live="polite">
+  <div class="progress-banner-main">
+    <strong>有新版本可用</strong>
+    <span class="muted small">點「更新」會重新載入並切換到新版，資料不受影響。</span>
+  </div>
+  <button class="btn small" id="updateLaterBtn">稍後</button>
+  <button class="btn small primary" id="updateNowBtn">更新</button>
 </div>
 <div id="modalRoot"></div>
 <div id="toast" role="status" aria-live="polite"></div>

@@ -20,7 +20,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5.2';
+const APP_VERSION = '1.5.3';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -933,7 +933,9 @@ function settingsHtml() {
   </div>
   <div class="panel"><h2 style="margin-top:0">安全與隱私</h2>
     <p class="small"><strong>Google Play 安全防護掃描：</strong>安裝 APK 時，Google Play 安全防護（Play Protect）
-    會掃描這個應用程式，並顯示「這個應用程式應該沒有問題」，你可以繼續安裝。</p>
+    可能會掃描這個應用程式；不同 Android 版本與品牌顯示的畫面可能不同。若跳出掃描或警示，
+    請確認 APK 是從官方 GitHub Releases 下載、並核對發布頁的 SHA-256 後，再決定是否繼續安裝。
+    本 App 未經 Google 官方認證或背書。</p>
     <p class="small"><strong>資料只在本機：</strong>照片與課表只存在這台裝置，不上傳任何伺服器、不使用追蹤碼，
     沒有帳號、沒有雲端同步。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
     <p class="small"><strong>權限與用途（Android 版）：</strong></p>
@@ -3236,6 +3238,42 @@ setInterval(() => {
 }, 30000);
 
 // ---------- 初始化 ----------
+// ---------- Service Worker 註冊與更新提示（網頁版） ----------
+// 新版 SW 安裝後停在 waiting，不自動接管，避免新舊 JS/CSS 混載；
+// 顯示更新橫幅，使用者點更新才 SKIP_WAITING 並整組切換後重新載入。
+// APK WebView 資產由 App 內建、更新走覆蓋安裝，此流程不影響 APK。
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+  let reloading = false;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return; // 首次安裝 claim 不重新載入
+    reloading = true;
+    location.reload();
+  });
+  const showUpdate = worker => {
+    const banner = $('#updateBanner');
+    if (!banner || !worker) return;
+    banner.hidden = false;
+    $('#updateLaterBtn').onclick = () => { banner.hidden = true; };
+    $('#updateNowBtn').onclick = () => {
+      banner.hidden = true;
+      worker.postMessage({ type: 'SKIP_WAITING' });
+    };
+  };
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) showUpdate(worker);
+      });
+    });
+    reg.update().catch(() => {});
+  }).catch(() => {});
+}
+
 async function init() {
   const saved = await db.kvGet('state');
   if (saved) state = { ...state, ...saved, settings: { ...state.settings, ...(saved.settings || {}) } };
@@ -3263,9 +3301,7 @@ async function init() {
     } catch { /* 舊版外殼無此方法 */ }
   }
   if (!state.settings.onboarded && !state.subjects.length) onboarding();
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
+  registerServiceWorker();
 }
 $('#importPhotosBtn').onclick = () => $('#photoInput').click();
 $('#photoInput').onchange = e => { importPhotoFiles(e.target.files); e.target.value = ''; };

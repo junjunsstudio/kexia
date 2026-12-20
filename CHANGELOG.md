@@ -2,6 +2,14 @@
 
 本專案版本紀錄。日期為發布日（Asia/Taipei）。
 
+## v1.5.3 — 2026-12-20
+
+- Service Worker 修復（網頁版）：寫入快取前檢查回應成功（`res.ok`），避免暫時性 404／500 污染離線快取；離線 fallback 只對頁面導覽回傳 `index.html`，JS／CSS 失敗回傳錯誤、不再吃到 HTML 造成 MIME／語法錯誤。
+- 更新不混載：新版 Service Worker 安裝後停在等待狀態，頁面顯示「有新版本可用」橫幅，點「更新」才整組切換並重新載入，JS／CSS 不會新舊混載。快取版號升至 v15；OCR／PDF 模組快取保留策略與引擎版本化命名寫入註解。
+- PWA 圖示與 manifest：新增 PNG 圖示 192／512 與 maskable 512（iOS 加入主畫面與 Android 安裝圖示更穩定），補 `id`，`start_url`／`scope` 改為 `./`。
+- CI 硬化：`test.yml` 加最小權限（`contents: read`）、concurrency 自動取消舊 run、timeout；actions 升級至支援 Node.js 24 的 v7，消除 Node.js 20 棄用警告。
+- 文件：新增 `SECURITY.md`（支援版本與漏洞回報方式）；README／App 內 Play Protect 文案改為依裝置畫面可能不同、確認來源與 SHA-256 再決定安裝；README 新增 APK 固定直鏈（`class-photo-organizer-latest.apk`，Release 同步附此資產）。`package.json` 補 `version` 與 `engines`。
+
 ## v1.5.2 — 2026-12-20
 
 - 資料安全強化：App 啟動請求持久儲存保護（`navigator.storage.persist()`），設定頁顯示保護狀態（已受保護／未受保護／不支援）與本機儲存用量，未受保護時提示加入主畫面或安裝 APK 較不易被系統回收。Android 版顯示 App 私有儲存說明。
