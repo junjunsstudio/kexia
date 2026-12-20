@@ -20,7 +20,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.5.3';
+const APP_VERSION = '1.5.4';
 const COLORS = ['#4f46e5', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#65a30d'];
 const EMOJIS = ['📘', '🧮', '🔬', '⚡', '💻', '🌏', '🎨', '🏃', '🎵', '📖', '🧪', '🛠️'];
 const SOURCE_LABEL = { exif: 'EXIF 拍攝時間', file: '檔案時間', demo: '模擬時間', manual: '手動調整', pdf: 'PDF 筆記' };
@@ -104,7 +104,7 @@ function toast(msg) {
   clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-// ---------- 全域處理進度（橫幅 + APK 原生進度通知，可取消） ----------
+// 全域處理進度（橫幅 + APK 原生進度通知，可取消）
 let activeProgress = null;
 const yieldToUi = () => new Promise(r => setTimeout(r, 0));
 function nativeProgress(method, ...args) {
@@ -177,7 +177,7 @@ function fmtDate(ms) {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}（${WEEKDAY_NAMES[weekdayOf(d) - 1]}）`;
 }
 
-// ---------- Modal ----------
+// Modal
 function openModal(html, { wide = false, cls = '' } = {}) {
   const root = $('#modalRoot');
   root.innerHTML = `<div class="modal-back"><div class="modal${wide ? ' wide' : ''}${cls ? ' ' + cls : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
@@ -196,7 +196,7 @@ function confirmModal(title, bodyHtml, okText = '確定') {
   });
 }
 
-// ---------- 導覽 ----------
+// 導覽
 function navigate(view, subjectId = null) {
   ui.view = view; ui.subjectId = subjectId; ui.batch = false; ui.selected.clear();
   document.querySelectorAll('[data-nav]').forEach(b =>
@@ -217,7 +217,7 @@ function render() {
   else if (ui.view === 'settings') v.innerHTML = settingsHtml(), bindSettings();
 }
 
-// ---------- 首頁：科目卡片 ----------
+// 首頁：科目卡片
 function photosOfSubject(id) {
   const list = semPhotos();
   if (id === 'all') return list;
@@ -231,7 +231,7 @@ function slotSummary(subjectId) {
   return list.slice(0, 3).map(s => `${WEEKDAY_NAMES[s.weekday - 1]} ${s.start}`).join('、')
     + (list.length > 3 ? ` 等 ${list.length} 堂` : '');
 }
-// ---------- 資料安全：備份提醒 / 資料隔離提示 ----------
+// 資料安全：備份提醒 / 資料隔離提示
 let persistState = null; // {supported, persisted}，init 時請求後填入
 function lastBackupLabel() {
   const at = state.settings.lastBackupAt;
@@ -390,7 +390,7 @@ async function reclassifyUnclassified() {
   render();
 }
 
-// ---------- 科目內頁 / 照片格 ----------
+// 科目內頁 / 照片格
 function photoGridHtml(list) {
   if (!list.length) return emptyState('camera', '這裡還沒有照片', '點上方「匯入照片」，把上課拍的黑板或 PPT 照片加進來。');
   const sorted = [...list].sort((a, b) => ui.sortDesc ? b.captureTime - a.captureTime : a.captureTime - b.captureTime);
@@ -514,7 +514,7 @@ function bindStarred() {
   bindBatchBar(list);
 }
 
-// ---------- 學期工作區 ----------
+// 學期工作區
 async function switchSemester(id) {
   if (!state.semesters.some(x => x.id === id) || id === state.currentSemesterId) { render(); return; }
   syncSemesterMirrors();
@@ -617,7 +617,7 @@ async function deleteSemesterFlow(sem) {
   navigate('home');
 }
 
-// ---------- 今日簽到 ----------
+// 今日簽到
 function todayHtml() {
   const streak = computeStreak(state.checkins);
   const wd = weekdayOf(new Date());
@@ -661,7 +661,7 @@ function bindToday() {
   document.querySelectorAll('[data-review]').forEach(el => el.onclick = () => openItem(el.dataset.review));
 }
 
-// ---------- 課表 ----------
+// 課表
 function timetableHtml() {
   const wd = ui.weekdayTab;
   const daySlots = state.slots.filter(s => s.weekday === wd).sort((a, b) => a.start.localeCompare(b.start));
@@ -769,7 +769,7 @@ function slotModal(slot, weekday = 1, period = null) {
 }
 
 
-// ---------- 每日簽到提醒（Android 原生定時通知 / 網頁最佳努力） ----------
+// 每日簽到提醒（Android 原生定時通知 / 網頁最佳努力）
 const hasNativeReminder = () => !!(window.AndroidBridge
   && typeof AndroidBridge.setDailyReminder === 'function');
 function reminderBodiesJson() {
@@ -844,7 +844,7 @@ function refreshReminderPanel() {
 window.__reminderStatusChanged = () => { if (ui.view === 'settings') render(); };
 window.__nativeOpenView = view => { if (view === 'today') navigate('today'); };
 
-// ---------- 設定 ----------
+// 設定
 function settingsHtml() {
   const q = state.settings.quality;
   return `<div class="page-head"><h1>設定</h1><p>課表、照片保存、提醒與備份都在這裡。</p></div>
@@ -919,8 +919,7 @@ function settingsHtml() {
     <p class="muted small"><strong>換裝置／換版本轉移：</strong>網頁版與 Android APK 資料各自獨立、不互通。
     ① 在舊裝置／舊版本按「匯出完整備份」存好備份檔；② 把備份檔傳到新裝置；
     ③ 在新裝置／新版本按「從備份還原」選該檔案（覆蓋還原可完整搬移）。</p>
-    <p class="muted small">⚠️ 備份檔含你的全部照片與 PDF 筆記，請妥善保管，不要傳給不信任的人。
-    匯出時可勾選密碼加密（AES-256），但忘記密碼將無法還原。</p>
+    <p class="muted small">備份檔裡是你的全部照片和 PDF，保管好，別傳給不信任的人。可以設密碼加密（AES-256），但密碼忘了就還原不了。</p>
   </div>
   <div class="panel"><h2 style="margin-top:0">設定備份與資料</h2>
     <div class="row">
@@ -932,24 +931,18 @@ function settingsHtml() {
     <button class="btn danger" id="clearAllBtn">清空全部本機資料</button>
   </div>
   <div class="panel"><h2 style="margin-top:0">安全與隱私</h2>
-    <p class="small"><strong>Google Play 安全防護掃描：</strong>安裝 APK 時，Google Play 安全防護（Play Protect）
-    可能會掃描這個應用程式；不同 Android 版本與品牌顯示的畫面可能不同。若跳出掃描或警示，
-    請確認 APK 是從官方 GitHub Releases 下載、並核對發布頁的 SHA-256 後，再決定是否繼續安裝。
-    本 App 未經 Google 官方認證或背書。</p>
-    <p class="small"><strong>資料只在本機：</strong>照片與課表只存在這台裝置，不上傳任何伺服器、不使用追蹤碼，
-    沒有帳號、沒有雲端同步。刪除照片只刪 App 內的副本，不動相簿原圖。</p>
-    <p class="small"><strong>權限與用途（Android 版）：</strong></p>
+    <p class="small">裝 APK 時 Play Protect 可能跳掃描或警示，每台手機畫面不太一樣。不放心的話，確認是從 GitHub Releases 下載的、核對 SHA-256 再決定裝不裝。這個 App 沒有經過 Google 認證。</p>
+    <p class="small">照片和課表只存在這台裝置，不上傳、沒有帳號、沒有追蹤。代價是清除資料或解除安裝就沒了，記得備份。刪照片只刪 App 裡的副本，不動相簿原圖。</p>
+    <p class="small"><strong>權限（Android 版）：</strong></p>
     <ul class="small muted" style="margin:.3rem 0 .6rem;padding-left:1.2rem;line-height:1.7">
-      <li>照片和影片（讀取）：只在你按「一鍵匯入上課照片」時，用來掃描相機相簿、比對拍攝時間與課表；比對在本機進行。</li>
-      <li>網路：只用於你主動用圖片匯入課表時，第一次下載 OCR 辨識引擎（之後離線可用，辨識在本機進行）；網頁版另外包含瀏覽器載入本頁本身。</li>
-      <li>通知：只在你開啟「每日簽到提醒」時，用來每天定時跳簽到通知；排程在本機，不經伺服器。</li>
-      <li>不要求相機、麥克風、位置、聯絡人等其他權限。</li>
+      <li>相簿讀取：按一鍵匯入時才用，掃相機相簿比對課表時間，在本機比對。</li>
+      <li>網路：第一次下載 OCR 引擎（網頁版還有 PDF 模組），之後離線。辨識在本機跑。</li>
+      <li>通知：開每日提醒才用，排程在本機。</li>
+      <li>不用相機、麥克風、位置、聯絡人。</li>
     </ul>
-    <p class="small"><strong>程式碼公開：</strong>本 App 程式碼公開在 GitHub，任何人都可以檢視它如何處理你的照片：
+    <p class="small">程式碼公開在 GitHub，可以自己看它怎麼處理照片：
     <a href="https://github.com/junjunsstudio/class-photo-organizer" target="_blank" rel="noopener">github.com/junjunsstudio/class-photo-organizer</a></p>
-    <p class="small"><strong>版本與簽名校驗：</strong>目前版本 v${APP_VERSION}。APK 以開發者簽名金鑰簽署，
-    之後的新版本用同一把金鑰簽名才能覆蓋安裝（資料保留）；若簽名不同，Android 會拒絕覆蓋。
-    從 GitHub Releases 下載時，可比對發布頁公布的 SHA-256 雜湊值，確認檔案未被竄改。</p>
+    <p class="small">目前版本 v${APP_VERSION}。新版 APK 用同一把簽名金鑰才能覆蓋安裝保留資料；下載時可以核對 Release 頁的 SHA-256。</p>
   </div>`;
 }
 function aliasListHtml() {
@@ -1169,7 +1162,7 @@ function exportReminderIcs() {
   toast('已匯出 .ics，請用手機行事曆開啟加入');
 }
 
-// ---------- 新增 / 編輯科目 ----------
+// 新增 / 編輯科目
 function subjectModal(existing = null) {
   let color = existing?.color || COLORS[state.subjects.length % COLORS.length];
   let emoji = existing?.emoji || '📘';
@@ -1246,7 +1239,7 @@ function subjectModal(existing = null) {
   };
 }
 
-// ---------- 課表匯入 ----------
+// 課表匯入
 function ensureSubject(name) {
   name = resolveAliasName(name, state.aliases);
   let s = state.subjects.find(x => x.name === name);
@@ -1797,7 +1790,7 @@ async function handleScheduleFile(file) {
   } catch (err) { toast(`匯入失敗：${err.message || err}`); }
 }
 
-// ---------- 照片匯入 ----------
+// 照片匯入
 async function resizeBlob(blob, maxEdge, quality) {
   const bmp = await createImageBitmap(blob);
   const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
@@ -1807,7 +1800,7 @@ async function resizeBlob(blob, maxEdge, quality) {
   canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
   return new Promise(res => canvas.toBlob(b => res(b || blob), 'image/jpeg', quality));
 }
-// ---------- 內容雜湊 / 去重 ----------
+// 內容雜湊 / 去重
 async function hashBuffer(buffer, fallbackMeta) {
   try {
     if (crypto?.subtle?.digest) {
@@ -1881,7 +1874,7 @@ async function duplicateCleanup() {
   };
 }
 
-// ---------- 完整備份 / 還原 ----------
+// 完整備份 / 還原
 function backupFilename(encrypted, date = new Date()) {
   const p = n => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
@@ -2168,7 +2161,7 @@ async function runRestore(zip, backup, mode) {
   }
 }
 
-// ---------- 一鍵匯入上課照片（APK 原生掃相簿） ----------
+// 一鍵匯入上課照片（APK 原生掃相簿）
 const isAndroidApp = () => !!(window.AndroidBridge && typeof AndroidBridge.scanClassPhotos === 'function');
 
 function scanMediaStore(startMs = 0) {
@@ -2402,7 +2395,7 @@ async function importPhotoFiles(files, { onlyClassTime = null, mediaIds = null, 
   render();
 }
 
-// ---------- PDF 筆記：引擎（APK 原生 PdfRenderer 離線 / 網頁版 PDF.js 首次下載快取） ----------
+// PDF 筆記：引擎（APK 原生 PdfRenderer 離線 / 網頁版 PDF.js 首次下載快取）
 const hasNativePdf = () => !!(window.AndroidBridge
   && typeof AndroidBridge.pdfOpenBegin === 'function'
   && typeof AndroidBridge.pdfRenderPage === 'function');
@@ -3027,7 +3020,7 @@ async function pdfViewer(p) {
   }
 }
 
-// ---------- 燈箱 ----------
+// 燈箱
 function lightbox(id) {
   const p = photos.find(x => x.id === id);
   if (!p) return;
@@ -3153,7 +3146,7 @@ function lightbox(id) {
   };
 }
 
-// ---------- 體驗範例（科目名用真實課程名，不含老師姓名；照片為程式產生的模擬圖） ----------
+// 體驗範例（科目名用真實課程名，不含老師姓名；照片為程式產生的模擬圖）
 const DEMO_SCHEDULE = [
   // [weekday, period, [subjects]] — 完整一週示範課表（週一至週五第 1–8 節，僅週三、週五第 8 節無課）
   [1, 1, ['基本電學']], [1, 2, ['基電實習', '工配實習']], [1, 3, ['基電實習', '工配實習']],
@@ -3202,7 +3195,7 @@ async function loadDemo() {
   navigate('home');
 }
 
-// ---------- 首次開啟 ----------
+// 首次開啟
 function onboarding() {
   const { root, close } = openModal(`<h2>歡迎使用課照整理</h2>
     <p>先匯入你的每週課表，之後匯入黑板／PPT 照片時，就會依拍攝時間自動分到對應科目。</p>
@@ -3222,7 +3215,7 @@ function onboarding() {
   root.querySelector('[data-act=skip]').onclick = () => done();
 }
 
-// ---------- 每日提醒（網頁版：頁面開著時的最佳努力通知；Android 版走原生排程） ----------
+// 每日提醒（網頁版：頁面開著時的最佳努力通知；Android 版走原生排程）
 setInterval(() => {
   if (hasNativeReminder() || !state.settings.reminderEnabled) return;
   const now = new Date();
@@ -3237,8 +3230,8 @@ setInterval(() => {
   }
 }, 30000);
 
-// ---------- 初始化 ----------
-// ---------- Service Worker 註冊與更新提示（網頁版） ----------
+// 初始化
+// Service Worker 註冊與更新提示（網頁版）
 // 新版 SW 安裝後停在 waiting，不自動接管，避免新舊 JS/CSS 混載；
 // 顯示更新橫幅，使用者點更新才 SKIP_WAITING 並整組切換後重新載入。
 // APK WebView 資產由 App 內建、更新走覆蓋安裝，此流程不影響 APK。

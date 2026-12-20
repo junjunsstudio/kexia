@@ -1,4 +1,4 @@
-/* 課照整理 — 深色專業風（dark-first，固定深色設計） */
+/* 課照整理：固定深色 */
 :root{
   color-scheme:dark;
   --bg:#0f1117;
@@ -50,7 +50,7 @@ p{margin:.45rem 0}
 [hidden]{display:none!important}
 svg.icon{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-/* ---------- 頂欄 ---------- */
+/* 頂欄 */
 .topbar{
   position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:.75rem;
   min-height:60px;padding:.55rem 1rem;
@@ -75,7 +75,7 @@ svg.icon{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-w
 .topnav button:hover{color:var(--text);background:var(--surface-2)}
 .topnav button.active{color:var(--accent-text);background:var(--accent-soft)}
 
-/* ---------- 底部導覽 ---------- */
+/* 底部導覽 */
 .bottomnav{
   position:fixed;left:0;right:0;bottom:0;z-index:30;
   display:grid;grid-template-columns:repeat(5,1fr);
@@ -96,7 +96,7 @@ svg.icon{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-w
   .bottomnav{display:none}
 }
 
-/* ---------- 版面 ---------- */
+/* 版面 */
 main{max-width:1120px;margin:0 auto;padding:1.15rem 1rem 2.2rem;width:100%}
 main:focus{outline:none}
 .brand-badge{display:none;font-size:.7rem;font-weight:700;color:var(--success);border:1px solid rgba(63,185,127,.4);background:rgba(63,185,127,.1);border-radius:99px;padding:2px 8px;white-space:nowrap}
@@ -115,7 +115,7 @@ main:focus{outline:none}
   font-size:1.2rem;font-weight:700;color:var(--accent-text);pointer-events:none;
 }
 
-/* ---------- 按鈕 ---------- */
+/* 按鈕 */
 .btn{
   display:inline-flex;align-items:center;justify-content:center;gap:.4rem;
   border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);
@@ -135,7 +135,7 @@ main:focus{outline:none}
 .row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .spacer{flex:1}
 
-/* ---------- 首頁：統計 / 工具列 / 科目卡 ---------- */
+/* 首頁：統計 / 工具列 / 科目卡 */
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;margin:0 0 .9rem}
 .stat{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
@@ -181,7 +181,7 @@ main:focus{outline:none}
 .card .count-row{margin-top:.35rem;font-size:.83rem;color:var(--muted)}
 .card .count{font-weight:750;color:var(--accent-text)}
 
-/* ---------- 空狀態 / 面板 ---------- */
+/* 空狀態 / 面板 */
 .empty{
   background:var(--surface);border:1.5px dashed var(--border-strong);border-radius:var(--radius);
   padding:1.7rem 1.1rem;text-align:center;color:var(--muted);margin-top:.9rem;
@@ -220,7 +220,7 @@ main:focus{outline:none}
 .kv>span{flex:none;color:var(--muted);font-size:.9rem}
 .kv>strong{text-align:right;overflow-wrap:anywhere}
 
-/* ---------- 照片格 / 燈箱 ---------- */
+/* 照片格 / 燈箱 */
 .photos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.6rem}
 @media(min-width:640px){.photos{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}}
 .photo{
@@ -249,7 +249,7 @@ main:focus{outline:none}
 }
 .badge.star{background:rgba(255,207,77,.13);border-color:rgba(255,207,77,.4);color:#ffcf4d}
 
-/* ---------- 課表 ---------- */
+/* 課表 */
 .tabs{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.35rem;margin:.7rem 0}
 .tabs button{
   border:1px solid var(--border);background:var(--surface);color:var(--muted);
@@ -277,7 +277,7 @@ table.overview .period-time{color:var(--muted);font-size:.7rem;font-weight:500;d
   table.overview th,table.overview td{padding:.4rem .12rem}
   table.overview th:first-child{width:2.6rem}
 }
-/* ---------- 課表匯入：四角校正 ---------- */
+/* 課表匯入：四角校正 */
 .crop-wrap{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#000;line-height:0;margin-inline:auto;touch-action:none}
 .crop-wrap img{width:100%;height:100%;display:block;object-fit:fill;background:#111}
 .crop-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -293,7 +293,7 @@ table.overview .period-time{color:var(--muted);font-size:.7rem;font-weight:500;d
 .crop-handle:active{cursor:grabbing}
 .crop-handle:active::after{inset:6px}
 
-/* ---------- 課表匯入：整週表格確認 ---------- */
+/* 課表匯入：整週表格確認 */
 .modal.confirm-modal{padding:0;display:flex;flex-direction:column;max-height:94dvh;overflow:hidden;position:relative}
 .confirm-head{padding:1.1rem 1.1rem .2rem}
 .confirm-head h2{margin:0 0 .5rem}
@@ -366,7 +366,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .confirm-foot .actions .btn{flex:1}
 @media(min-width:760px){.confirm-foot .actions .btn{flex:none;padding-inline:1.4rem}}
 
-/* ---------- 簽到 / 複習 ---------- */
+/* 簽到 / 複習 */
 .streak-card{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
 .streak-ic{
   width:52px;height:52px;flex:none;display:grid;place-items:center;border-radius:16px;
@@ -381,7 +381,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .review-item .grow{flex:1;min-width:0}
 .review-item .grow strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* ---------- Modal / Toast ---------- */
+/* Modal / Toast */
 .modal-back{
   position:fixed;inset:0;z-index:50;background:rgba(5,6,11,.68);
   display:grid;place-items:center;padding:1rem;
@@ -432,7 +432,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
   .btn{padding-inline:.8rem}
 }
 
-/* ---------- 科目別名 / 合併 ---------- */
+/* 科目別名 / 合併 */
 .alias-row{display:flex;align-items:center;gap:.5rem;padding:.45rem 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .alias-row:last-child{border-bottom:0}
 .alias-add{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:.5rem;align-items:center;margin-top:.7rem}
@@ -443,7 +443,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 }
 .link-btn{background:none;border:0;color:var(--accent-text);font:inherit;font-weight:650;cursor:pointer;padding:.2rem 0;text-decoration:underline;text-underline-offset:3px}
 
-/* ---------- 一鍵匯入 / 重複整理 ---------- */
+/* 一鍵匯入 / 重複整理 */
 .quick-panel{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
   padding:.9rem;margin-bottom:.85rem;
@@ -457,7 +457,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .dup-row img{width:64px;height:48px;object-fit:cover;border-radius:8px;flex:none;background:var(--surface-2)}
 .dup-row>div{min-width:0;overflow-wrap:anywhere}
 
-/* ---------- 學期列 / 批次列 ---------- */
+/* 學期列 / 批次列 */
 .semester-bar{
   display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
@@ -528,7 +528,7 @@ td.ct-cell.missing{background:transparent;box-shadow:inset 0 0 0 1px dashed rgba
 .progress-banner .progress{margin-top:.45rem}
 @media(min-width:700px){.progress-banner{bottom:24px}}
 
-/* ---------- 資料安全提醒卡（備份提醒 / 資料隔離提示） ---------- */
+/* 資料安全提醒卡（備份提醒 / 資料隔離提示） */
 .alert-card{
   background:var(--warn-bg);border:1px solid rgba(229,198,91,.45);color:#f0d98c;
   border-radius:var(--radius);padding:.85rem .95rem;margin-bottom:.85rem;

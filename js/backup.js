@@ -16,7 +16,7 @@ export const BACKUP_FORMAT_VERSION = 2;
 const ENC_MAGIC = 'CPOBK1\n'; // 加密備份檔頭，靠內容辨識不靠副檔名
 const PBKDF2_ITERATIONS = 210000;
 
-// ---------- CRC32（ZIP 標準多項式） ----------
+// CRC32（ZIP 標準多項式）
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -193,7 +193,7 @@ export async function parseZip(blob) {
   };
 }
 
-// ---------- 密碼加密（AES-256-GCM + PBKDF2） ----------
+// 密碼加密（AES-256-GCM + PBKDF2）
 // 檔案格式：ENC_MAGIC + 4-byte BE header 長度 + header JSON {kdf,iter,salt,iv} + 密文
 const b64encode = bytes => btoa(String.fromCharCode(...bytes));
 const b64decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -255,7 +255,7 @@ export async function decryptBackupBlob(blob, password) {
   }
 }
 
-// ---------- 備份資料（manifest.json + data.json） ----------
+// 備份資料（manifest.json + data.json）
 export function photoExtension(name, type) {
   const mime = String(type || '').split(';')[0].trim().toLowerCase();
   if (mime === PDF_MIME) return 'pdf';
@@ -388,7 +388,7 @@ export function validateBackupData(raw) {
   };
 }
 
-// ---------- 還原規劃（純函式，不碰 DB） ----------
+// 還原規劃（純函式，不碰 DB）
 // 合併規則：
 // - 學期同名合併、不同名新增；科目同名（同學期內）合併、不同名新增；
 //   課表時段以（星期,起,訖,科目名集合）去重後併入；importedMediaIds 取聯集。

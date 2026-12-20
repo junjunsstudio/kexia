@@ -87,7 +87,7 @@ export function shouldReclassify(photo) {
   return !Array.isArray(photo.subjectIds) || photo.subjectIds.length === 0;
 }
 
-// ---------- PDF 筆記 ----------
+// PDF 筆記
 // photos 陣列混入 PDF 筆記：{type:'pdf', title, pageCount, mime:'application/pdf', ...}，
 // 其餘欄位（subjectIds / starred / note / hash / semesterId…）與照片共用。
 // 舊照片沒有 type，一律視為 'photo'。
@@ -152,7 +152,7 @@ export function planPdfImportClassification(options = {}) {
   return { ...r, manualOverride: false };
 }
 
-// ---------- PDF 註記（手寫筆畫） ----------
+// PDF 註記（手寫筆畫）
 // annotations: { "0": [stroke, ...], "2": [...] }，key 為 0 起算頁碼（字串）。
 // stroke: {tool:'pen'|'highlighter'|'eraser', color:'#rrggbb',
 //          width: 相對頁寬（0.004 ≈ 細筆）, points:[[x,y],...] 座標相對頁面 0-1}
@@ -259,7 +259,7 @@ export function mergeAnnotations(a, b) {
 }
 
 
-// ---------- 科目別名 / 合併 ----------
+// 科目別名 / 合併
 // aliases: { 來源科目名: 目標科目名 }，例如 { '專業課輔A': '電工機械' }
 // 以名稱對應，匯入課表（CSV/JSON/OCR）時自動歸入目標科目，不建立來源科目資料夾。
 
@@ -300,7 +300,7 @@ export function applyAliasesToEntries(entries, aliases) {
   });
 }
 
-// ---------- 課表 CSV ----------
+// 課表 CSV
 // 格式：weekday,start,end,subject,subject2,primary
 // weekday 用 1-7（1=週一）或中文「週一」皆可讀；輸出用數字。
 function csvEscape(v) {
@@ -359,7 +359,7 @@ export function parseScheduleCsv(text) {
   return { entries, errors };
 }
 
-// ---------- 設定 JSON（不含照片本體） ----------
+// 設定 JSON（不含照片本體）
 export function buildConfigExport(state) {
   const { semesters, currentSemesterId } = migrateToSemesters(state);
   const current = semesters.find(x => x.id === currentSemesterId) || semesters[0];
@@ -401,7 +401,7 @@ export function parseConfigImport(text) {
   };
 }
 
-// ---------- 每日簽到連勝 ----------
+// 每日簽到連勝
 export function localDateKey(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
@@ -433,7 +433,7 @@ export function computeStreak(checkins, today = new Date()) {
   return { checkedToday, currentStreak, longestStreak, totalDays: set.size };
 }
 
-// ---------- JPEG EXIF 解析（純 JS，只讀 DateTimeOriginal / DateTime） ----------
+// JPEG EXIF 解析（純 JS，只讀 DateTimeOriginal / DateTime）
 /**
  * 輸入 ArrayBuffer，回傳 Date 或 null。
  * 只處理 JPEG APP1 Exif；非 JPEG / 無 EXIF / 格式異常一律回 null，不丟例外。
@@ -505,7 +505,7 @@ function readExifTiff(view, tiffStart) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-// ---------- 重複照片去重 ----------
+// 重複照片去重
 // hash：'sha256:<hex>'（內容雜湊）；crypto.subtle 不可用時 fallback 指紋。
 export function fallbackFingerprint(name, size, lastModified) {
   return `fp:${String(name || '')}|${Number(size) || 0}|${Number(lastModified) || 0}`;
@@ -557,7 +557,7 @@ export function mergeDuplicateMetadata(keep, removes) {
   };
 }
 
-// ---------- 上課時間篩選（重用 classifyPhoto，避免兩套邏輯） ----------
+// 上課時間篩選（重用 classifyPhoto，避免兩套邏輯）
 export function isClassTime(date, slots, bufferMinutes = 10, resolveId = null) {
   return classifyPhoto(date, slots, bufferMinutes, resolveId).matchType !== 'none';
 }
@@ -570,7 +570,7 @@ export function filterClassTimeItems(items, slots, bufferMinutes = 10, resolveId
   });
 }
 
-// ---------- 一鍵匯入日期範圍 ----------
+// 一鍵匯入日期範圍
 // range: {mode:'semester'|'30d'|'90d'|'custom'|'all', customDate:'YYYY-MM-DD'}
 // 預設本學期，避免一次把多年前的舊照片全部匯入。
 export const IMPORT_RANGE_MODES = ['semester', '30d', '90d', 'custom', 'all'];
@@ -632,7 +632,7 @@ export function filterByImportRange(items, range, now = new Date()) {
   return { kept, skipped };
 }
 
-// ---------- 學期工作區 ----------
+// 學期工作區
 // 每學期各自的科目、課表、匯入紀錄；照片以 semesterId 歸屬學期。
 // 別名、簽到、設定為全域共用。舊版資料（無 semesters）自動遷移為「本學期」。
 export const DEFAULT_SEMESTER_ID = 'semester-1';
@@ -718,7 +718,7 @@ export function deleteSemesterData(semesters, photos, semesterId, currentSemeste
   return { semesters: nextSemesters, currentSemesterId: nextCurrent, photos: keptPhotos, removedPhotoIds };
 }
 
-// ---------- 批次選取 ----------
+// 批次選取
 /** 切換單張選取，回傳新 Set（不改原集合）。 */
 export function toggleSelected(selected, id) {
   const next = new Set(selected || []);
@@ -737,7 +737,7 @@ export function isAllSelected(selected, list) {
   return ids.length > 0 && ids.every(id => selected && selected.has(id));
 }
 
-// ---------- 每日簽到提醒 ----------
+// 每日簽到提醒
 /** 解析 "HH:MM" 提醒時間；不合法回傳 null。 */
 export function parseReminderTime(value) {
   const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(value || '').trim());
@@ -779,7 +779,7 @@ export function reminderBodiesByWeekday(slots, subjectsById) {
   return out;
 }
 
-// ---------- 資料安全：備份提醒 ----------
+// 資料安全：備份提醒
 // 照片與 PDF 只存在本機，完整備份是唯一救回手段；提醒節奏要克制，不煩人。
 export const BACKUP_REMINDER = {
   staleDays: 14,        // 超過 14 天未備份（且有資料）提醒

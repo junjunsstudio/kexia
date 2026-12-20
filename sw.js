@@ -20,7 +20,7 @@
 //   新版走新 URL，舊 HTTP 快取自然過期；若未來改用 Cache Storage 存引擎，
 //   快取名必須帶引擎版本（如 pdfjs-4.2.67），activate 只保留目前版本、
 //   其餘同前綴舊版一併刪除。
-const CACHE = 'class-photo-organizer-shell-v15';
+const CACHE = 'class-photo-organizer-shell-v16';
 const SHELL = [
   '.', 'index.html', 'css/styles.css',
   'js/app.js', 'js/core.js', 'js/db.js', 'js/ocr.js', 'js/backup.js',

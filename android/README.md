@@ -1,8 +1,6 @@
 # 課照整理 Android 版
 
-原生 WebView 外殼，內嵌 repo 根目錄的網頁版資產，另接 Android 原生橋接：
-相簿掃描（一鍵匯入）、檔案選取、儲存位置選擇（完整備份分段寫入）、
-虛擬來源 `https://appassets.androidplatform.net/` 讓 ES modules 與 IndexedDB 離線運作。
+WebView 外殼，內嵌 repo 根目錄的網頁版資產。原生橋接處理相簿掃描（一鍵匯入）、檔案選取、備份存檔；資產走虛擬來源 `https://appassets.androidplatform.net/`，ES modules 和 IndexedDB 才能離線運作。
 
 - Package：`studio.junjun.classphoto`，minSdk 26，targetSdk 34。
 - 權限：網路（首次 OCR 引擎下載）、相簿讀取（一鍵匯入掃描，按下才請求）。
@@ -27,7 +25,7 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 可覆寫的環境變數：`WEB_DIR`（網頁資產來源，預設 repo 根目錄）、
 `KEYSTORE`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
 
-## 簽名金鑰（重要）
+## 簽名金鑰
 
 Repo **不含**任何 keystore。`build.sh` 在找不到 keystore 時會自動產生
 debug keystore（`debug.keystore`，已列入 .gitignore，請勿提交）。

@@ -67,7 +67,7 @@ test('install 預快取外殼且不 skipWaiting（等使用者點更新）', asy
   assert.equal(env.skipWaitingCalls(), 0);
   const names = [...env.stores.keys()];
   assert.equal(names.length, 1);
-  assert.match(names[0], /-v15$/);
+  assert.match(names[0], /-v16$/);
   assert.ok(env.stores.get(names[0]).size >= 10);
 });
 

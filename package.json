@@ -1,8 +1,8 @@
 {
   "name": "class-photo-organizer",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "private": true,
-  "description": "依課表自動分類課堂照片的本機優先 PWA（無建置步驟，GitHub Pages 友善）",
+  "description": "依課表自動分類課堂照片，資料只存在裝置本機",
   "type": "module",
   "engines": {
     "node": ">=22"

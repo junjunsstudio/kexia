@@ -51,7 +51,7 @@ export async function recognizeImage(blob, onProgress) {
   }
 }
 
-// ---------- 科目字典 ----------
+// 科目字典
 export const SUBJECT_DICTIONARY = [
   // 電機電子群 / 工科常見
   '基本電學', '基電實習', '工配實習', '電子學', '電工機械', '數位邏輯實習', '數邏實習',
@@ -159,7 +159,7 @@ export function cleanCellText(rawText, confidence = 0) {
   return { subjects: [], uncertain: true };
 }
 
-// ---------- 透視校正（斜拍課表拉正） ----------
+// 透視校正（斜拍課表拉正）
 /**
  * 解 homography：把 src 四點（左上、右上、右下、左下）映射到 dst 四點。
  * 回傳 3x3 矩陣（row-major 9 元素，h[8]=1），解不出來回傳 null。
@@ -226,7 +226,7 @@ export function warpPerspective(src, corners, outW, outH) {
   return { data: out, width: outW, height: outH };
 }
 
-// ---------- 格線偵測 ----------
+// 格線偵測
 function projectionPeaks(sums, threshold, mergeDist) {
   const peaks = [];
   let i = 0;
@@ -338,7 +338,7 @@ export function detectGrid(gray, width, height, isRgba = false) {
   return { cols, rows: bestRows };
 }
 
-// ---------- 整圖 OCR 的格子對應（格線偵測失敗時的備援） ----------
+// 整圖 OCR 的格子對應（格線偵測失敗時的備援）
 const WEEKDAY_LABELS = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const clean = s => String(s || '').replace(/[\s|｜:：;；,，.。·・\-—_~'"“”‘’()（）[\]]/g, '');
 
@@ -452,7 +452,7 @@ export async function clearOcrCache() {
   return cleared;
 }
 
-// ---------- 全自動課表範圍偵測（使用者不用手動裁切） ----------
+// 全自動課表範圍偵測（使用者不用手動裁切）
 function toGray(src) {
   const { data, width, height } = src;
   const gray = new Float32Array(width * height);
