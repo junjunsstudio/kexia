@@ -20,8 +20,8 @@
 //   新版走新 URL，舊 HTTP 快取自然過期；若未來改用 Cache Storage 存引擎，
 //   快取名必須帶引擎版本（如 pdfjs-4.2.67），activate 只保留目前版本、
 //   其餘同前綴舊版一併刪除。
-const CACHE = 'kexia-shell-v19';
-// shell-hash: c39a67e6dafa4a578e754fd07a1f3fec18727aaf645b7218a57f98d6354e56f3
+const CACHE = 'kexia-shell-v20';
+// shell-hash: e34bb7a37171c2cb7aeec834ffe14c0dffaf4fe653e3ef1e31e6a40b425f449d
 // 上面這行是外殼檔案的內容雜湊，測試會核對；改了外殼跑 npm run bump-shell。
 const SHELL = [
   '.', 'index.html', 'css/styles.css',

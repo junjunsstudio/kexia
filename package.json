@@ -1,6 +1,6 @@
 {
   "name": "kexia",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "description": "課匣 KeXia：把每堂課，收進對的格子。依課表自動分類課堂照片，資料只存在裝置本機",
   "type": "module",

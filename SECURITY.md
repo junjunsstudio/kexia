@@ -14,4 +14,4 @@
 
 ## 下載
 
-APK 只從這個 repo 的 Releases 下載，每個 Release 附 SHA-256，可以自己核對。安裝時可能要允許「安裝未知應用程式」，Play Protect 也可能跳掃描或警示，畫面依裝置而異；確認來源和 SHA-256 後再決定裝不裝。本 App 未經 Google 認證。
+APK 只從這個 repo 的 Releases 下載，每個 Release 附 SHA-256，可以自己核對。安裝時可能要允許「安裝未知應用程式」，Play Protect 也可能跳掃描或警示，畫面依裝置而異；確認來源和 SHA-256 後再決定裝不裝。

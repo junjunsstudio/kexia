@@ -20,7 +20,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 // 主題配色：localStorage 先行（index.html 開頁前就套用防閃爍），
 // settings.theme 隨完整備份/設定 JSON 走，舊備份缺欄位時 normalizeTheme 補預設藍。
 function applyTheme(id, { save = true } = {}) {
@@ -950,7 +950,7 @@ function settingsHtml() {
     <button class="btn danger" id="clearAllBtn">清空全部本機資料</button>
   </div>
   <div class="panel"><h2 style="margin-top:0">安全與隱私</h2>
-    <p class="small">裝 APK 時 Play Protect 可能跳掃描或警示，每台手機畫面不太一樣。不放心的話，確認是從 GitHub Releases 下載的、核對 SHA-256 再決定裝不裝。這個 App 沒有經過 Google 認證。</p>
+    <p class="small">裝 APK 時 Play Protect 可能跳掃描或警示，每台手機畫面不太一樣。不放心的話，確認是從 GitHub Releases 下載的、核對 SHA-256 再決定裝不裝。</p>
     <p class="small">照片和課表只存在這台裝置，不上傳、沒有帳號、沒有追蹤。代價是清除資料或解除安裝就沒了，記得備份。刪照片只刪 App 裡的副本，不動相簿原圖。</p>
     <p class="small"><strong>權限（Android 版）：</strong></p>
     <ul class="small muted" style="margin:.3rem 0 .6rem;padding-left:1.2rem;line-height:1.7">

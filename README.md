@@ -22,7 +22,7 @@
 - Android APK：https://github.com/junjunsstudio/kexia/releases/latest/download/kexia-latest.apk （永遠是最新版）
 - 網頁版：https://junjunsstudio.github.io/kexia/
 
-裝 APK 時系統會問要不要允許「安裝未知應用程式」，要允許才能裝。Play Protect 可能跳掃描或警示，每台手機畫面不太一樣；不放心的話先核對 Release 頁的 SHA-256 再決定。這個 App 沒有經過 Google 認證，就是 GitHub 上自己發的。
+裝 APK 時系統會問要不要允許「安裝未知應用程式」，要允許才能裝。Play Protect 可能跳掃描或警示，每台手機畫面不太一樣；不放心的話先核對 Release 頁的 SHA-256 再決定。
 
 
 注意：網頁版和 APK 的資料是分開的，不會互通。先在網頁版試用、整理到一半才裝 APK，打開會是空的——這不是 bug，要用設定裡的「完整備份」匯出再到另一邊還原。
