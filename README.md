@@ -8,10 +8,12 @@
 
 為什麼叫課匣：匣是裝東西的盒子。圖示就是一個資料夾盒子，裡面分好課表的格子，上課拍的照片一張張收進對應科目的格子裡，不再跟日常照片混在一起。
 
-[![Test](https://github.com/junjunsstudio/kexia/actions/workflows/test.yml/badge.svg)](https://github.com/junjunsstudio/kexia/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-| 首頁 | 課表 | 一鍵匯入 | 備份 |
+
+## English
+
+KeXia files your class photos by timetable: set your weekly schedule once, and board/slide photos are sorted into subject folders by capture time. Everything stays on your phone — no upload, no account. Interface available in Traditional Chinese and English (Settings → Language).
 
 ## 下載
 
