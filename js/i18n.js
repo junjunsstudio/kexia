@@ -586,6 +586,17 @@ export const EN = {
   '第5節': 'Period 5', '第6節': 'Period 6', '第7節': 'Period 7', '第8節': 'Period 8',
   '已用約': 'Used about', '份 PDF': ' PDF files', '起': 'from',
 
+  '「一鍵匯入照片」後會自動建立；也可以先手動新增。': 'Created automatically after one-tap import, or add manually first.',
+  '尚無課表時，可直接新增科目與分類存放講義／筆記；之後匯入課表會自動對應到同名科目。': 'Without a timetable, add subjects directly for handouts/notes; imported timetables match by name later.',
+  '最長': 'Longest', '累計': 'Total', '學習進度': 'Learning progress',
+  '只存在這台裝置；有上課的日子會自動打卡（匯入當天照片也算）。': 'On this device only; class days check in automatically (importing that day\'s photos counts).',
+  '用掉的日子：': ' days used:', '今天沒有排課': 'No classes today',
+  '上': ' on ', '程，還是可以': ' schedule, you can still ', '整理。': ' to organize.',
+  '的': ' ', '依': ' by ', '與時間自動分類。': ' and time automatically.',
+  '勾選科目與時間範圍，列出重點照片，快速複習。': 'Pick subjects and a range to list starred photos for quick review.',
+  '會存一份副本進 App（可壓縮）。': ' are stored as a copy in the app.',
+  '名下。': '.', '進目標': ' to the target ',
+
 };
 const ATTRS = ['placeholder', 'aria-label', 'title'];
 export function currentLang(settings) {
@@ -607,7 +618,7 @@ export function applyI18n(lang) {
       const trimmed = raw.trim();
       if (trimmed && EN[trimmed]) node.nodeValue = raw.replace(trimmed, EN[trimmed]);
       else if (trimmed) {
-        let t = trimmed
+        let t = trimmed.replace(/\s+/g, ' ')
           .replace(/(\d+)月(\d+)日\s*週([一二三四五六日])/, (m, mo, d, w) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+mo-1] + ' ' + d + ' ' + {一:'Mon',二:'Tue',三:'Wed',四:'Thu',五:'Fri',六:'Sat',日:'Sun'}[w])
           .replace(/^(\d+) 堂課 · (\d+) 張照片$/, '$1 classes · $2 photos')
           .replace(/^已用約 ([\d.]+) MB$/, 'Used about $1 MB')
