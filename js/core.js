@@ -624,21 +624,45 @@ export function normalizeImportRange(raw) {
 }
 
 /** 本學期起始日（本機 00:00）：9–1 月為上學期（起始 9/1，1 月屬前一年 9/1），2–8 月為下學期（起始 2/1）。 */
-export function semesterStartDate(now = new Date()) {
+// 地區學制範本：學期起始月、節次時間、週起始。
+// tw 臺灣學期制；us 美國 semester（8 月/1 月）；uk 英國三學期（9 月/1 月/4 月）。
+export const REGION_PRESETS = {
+  tw: { id: 'tw', termStarts: [9, 2], weekStart: 1, periods: DEFAULT_PERIODS },
+  us: { id: 'us', termStarts: [8, 1], weekStart: 0, periods: [
+    { period: 1, start: '08:00', end: '08:50' }, { period: 2, start: '08:55', end: '09:45' },
+    { period: 3, start: '09:50', end: '10:40' }, { period: 4, start: '10:45', end: '11:35' },
+    { period: 5, start: '12:10', end: '13:00' }, { period: 6, start: '13:05', end: '13:55' },
+    { period: 7, start: '14:00', end: '14:50' } ] },
+  'us-block': { id: 'us-block', termStarts: [8, 1], weekStart: 0, periods: [
+    { period: 1, start: '08:00', end: '09:30' }, { period: 2, start: '09:35', end: '11:05' },
+    { period: 3, start: '11:40', end: '13:10' }, { period: 4, start: '13:15', end: '14:45' } ] },
+  uk: { id: 'uk', termStarts: [9, 1, 4], weekStart: 1, periods: [
+    { period: 1, start: '09:00', end: '10:00' }, { period: 2, start: '10:00', end: '11:00' },
+    { period: 3, start: '11:20', end: '12:20' }, { period: 4, start: '13:20', end: '14:20' },
+    { period: 5, start: '14:20', end: '15:20' } ] },
+};
+export function normalizeRegion(v) { return REGION_PRESETS[v] ? v : 'tw'; }
+export function periodsForRegion(region) { return REGION_PRESETS[normalizeRegion(region)].periods; }
+
+export function semesterStartDate(now = new Date(), region = 'tw') {
+  const starts = REGION_PRESETS[normalizeRegion(region)].termStarts;
   const y = now.getFullYear(), m = now.getMonth() + 1;
-  if (m >= 9) return new Date(y, 8, 1);
-  if (m === 1) return new Date(y - 1, 8, 1);
-  return new Date(y, 1, 1);
+  let best = null;
+  for (const yy of [y - 1, y]) for (const sm of starts) {
+    const d = new Date(yy, sm - 1, 1);
+    if (d <= now && (!best || d > best)) best = d;
+  }
+  return best;
 }
 
 /**
  * 範圍起始時間（ms，本機 00:00，含當天）；'all' 回傳 null（不限制）。
  * 最近 N 天含今天共 N 個日曆天。
  */
-export function importRangeStartMs(range, now = new Date()) {
+export function importRangeStartMs(range, now = new Date(), region = 'tw') {
   const r = normalizeImportRange(range);
   if (r.mode === 'all') return null;
-  if (r.mode === 'semester') return semesterStartDate(now).getTime();
+  if (r.mode === 'semester') return semesterStartDate(now, region).getTime();
   if (r.mode === '30d' || r.mode === '90d') {
     const days = r.mode === '30d' ? 30 : 90;
     return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)).getTime();
@@ -647,7 +671,7 @@ export function importRangeStartMs(range, now = new Date()) {
   const dt = new Date(y, m - 1, d);
   // 擋 2026-02-31 這類溢位日期
   if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
-    return semesterStartDate(now).getTime();
+    return semesterStartDate(now, region).getTime();
   }
   return dt.getTime();
 }

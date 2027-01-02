@@ -24,7 +24,7 @@ rm -rf "$WWW"
 mkdir -p "$WWW/css" "$WWW/js"
 cp "$WEB/index.html" "$WEB/manifest.webmanifest" "$WEB/icon-192.png" "$WWW/"
 cp "$WEB/css/styles.css" "$WWW/css/"
-mkdir -p "$WWW/assets" && cp "$WEB/assets/qingjia-card.jpg" "$WWW/assets/"
+mkdir -p "$WWW/assets" && cp "$WEB/assets/qingjia-card.jpg" "$WEB/assets/leave-card-en.jpg" "$WWW/assets/"
 cp "$WEB/js/app.js" "$WEB/js/core.js" "$WEB/js/db.js" "$WEB/js/ocr.js" "$WEB/js/backup.js" "$WEB/js/i18n.js" "$WWW/js/"
 
 # Patch the bundled copy's download() to use the Android export bridge
@@ -104,8 +104,8 @@ PY
   --java "$BUILD/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 30 \
-  --version-name 2.0.1 \
+  --version-code 31 \
+  --version-name 2.1.0 \
   "$BUILD/res/res.zip"
 
 # --- Java -> dex ---
@@ -127,7 +127,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=Android Debug,O=kexia,C=TW"
 fi
 
-OUT="$ROOT/kexia-2.0.1.apk"
+OUT="$ROOT/kexia-2.1.0.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASSWORD:-android}" --key-pass "pass:${KEY_PASSWORD:-android}" \
   --out "$OUT" "$BUILD/aligned.apk"
 

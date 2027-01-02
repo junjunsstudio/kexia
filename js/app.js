@@ -4,7 +4,7 @@ import {
   resolveAliasName, validateAlias,
   computeStreak, reconcileFreezes, pendingMissedDays, localDateKey, parseExifDateTimeOriginal, weekdayOf, timeToMinutes,
   fallbackFingerprint, findDuplicateGroups, mergeDuplicateMetadata, filterClassTimeItems,
-  normalizeImportRange, importRangeStartMs, importRangeEndMs, isWithinImportRange, filterByImportRange,
+  normalizeImportRange, importRangeStartMs, normalizeRegion, periodsForRegion, importRangeEndMs, isWithinImportRange, filterByImportRange,
   migrateToSemesters, photosForSemester, assignLegacyPhotos, deleteSemesterData,
   toggleSelected, selectAllInList, isAllSelected,
   nextReminderDate, reminderBodiesByWeekday,
@@ -18,10 +18,10 @@ import {
   buildBackupData, validateBackupData, planMergeRestore, planOverwriteRestore,
 } from './backup.js';
 import {
-  createOcrWorker, recognizeWords, mapWordsToCells, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
+  createOcrWorker, recognizeWords, mapWordsToCells, parseCalendarSchedule, parseUniversitySchedule, parseAnySchedule, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 // 主題配色：localStorage 先行（index.html 開頁前就套用防閃爍），
 // settings.theme 隨完整備份/設定 JSON 走，舊備份缺欄位時 normalizeTheme 補預設藍。
 function applyTheme(id, { save = true } = {}) {
@@ -76,7 +76,7 @@ let state = {
   // 目前學期的鏡像參照（與 semesters 內同一份資料，方便既有邏輯直接用）
   subjects: [], slots: [], importedMediaIds: [], exceptions: [],
   checkins: [], freezeDays: [], freezes: 2, freezeMilestones: null, learnProgress: 0, learnAwarded: [], aliases: {},
-  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: false, theme: 'blue', appearanceStyle: 'a', appearanceMode: 'auto', language: 'auto' },
+  settings: { buffer: 10, quality: 'original', reminderTime: '20:00', reminderEnabled: false, onboarded: false, lastNotified: '', onlyClassTimeManual: false, importRange: { mode: 'semester', customDate: '' }, backupReminderEnabled: true, lastBackupAt: null, lastBackupItemCount: 0, backupReminderSnoozedUntil: null, transferNoticeDismissed: false, theme: 'blue', appearanceStyle: 'a', appearanceMode: 'auto', language: 'auto', region: 'tw' },
 };
 const currentSemester = () => state.semesters.find(x => x.id === state.currentSemesterId) || state.semesters[0];
 const semPhotos = () => photosForSemester(photos, state.currentSemesterId);
@@ -116,7 +116,7 @@ const classify = (date) => classifyPhoto(date, slotsForDate(state.slots, state.e
 const importRange = () => normalizeImportRange(state.settings.importRange);
 const RANGE_LABEL = { semester: '本學期', '30d': '最近 30 天', '90d': '最近 90 天', custom: '自訂日期', all: '全部' };
 function rangeStartLabel(range = importRange()) {
-  const start = importRangeStartMs(range);
+  const start = importRangeStartMs(range, new Date(), state.settings.region);
   const end = range.endDate ? `～${range.endDate}` : '';
   if (start === null) return end ? `全部（至 ${range.endDate}）` : '全部（不限制日期）';
   return `${RANGE_LABEL[range.mode]}（${localDateKey(new Date(start))} 起${end}）`;
@@ -789,7 +789,7 @@ function maybeShowFreezePrompt() {
   const enough = cards >= missed.length;
   const { root, close } = openModal(`
     <div style="text-align:center;padding:.5rem 0">
-      <img src="assets/qingjia-card.jpg" alt="請假卡" style="width:min(260px,70vw);border-radius:18px;animation:qingjiaIn .5s ease">
+      <img src="assets/${currentLang(state.settings) === 'en' ? 'leave-card-en.jpg' : 'qingjia-card.jpg'}" alt="請假卡" style="width:min(260px,70vw);border-radius:18px;animation:qingjiaIn .5s ease">
       <h2 style="margin:.8rem 0 .3rem">你漏簽了 ${missed.length} 天</h2>
       <p class="muted" style="margin:0 0 1rem">${missed.join('、')}<br>${enough
         ? `用 ${useCount} 張請假卡就能保住連勝（還剩 ${cards - useCount} 張）。`
@@ -852,7 +852,7 @@ function bindToday() {
 function timetableHtml() {
   const wd = ui.weekdayTab;
   const daySlots = state.slots.filter(s => s.weekday === wd).sort((a, b) => a.start.localeCompare(b.start));
-  const overviewRows = DEFAULT_PERIODS.map(p => {
+  const overviewRows = periodsForRegion(state.settings.region).map(p => {
     const cells = [1, 2, 3, 4, 5, 6].map(day => {
       const slot = state.slots.find(s => s.weekday === day && s.start === p.start);
       const names = slot ? slot.subjectIds.map((id, i) => {
@@ -928,7 +928,7 @@ function bindTimetable() {
   });
   document.querySelectorAll('[data-cell]').forEach(el => el.onclick = () => {
     const [day, period] = el.dataset.cell.split('-').map(Number);
-    const p = DEFAULT_PERIODS[period - 1];
+    const p = periodsForRegion(state.settings.region)[period - 1];
     const slot = state.slots.find(s => s.weekday === day && s.start === p.start);
     slotModal(slot || null, day, p);
   });
@@ -1103,6 +1103,11 @@ function settingsHtml() {
     <div class="filter-chips" role="group" aria-label="語言">
       ${[['auto','跟隨系統'],['zh','繁體中文'],['en','English']].map(([v,label]) => `<button data-language="${v}" class="${(state.settings.language || 'auto') === v ? 'active' : ''}">${label}</button>`).join('')}
     </div>
+    <h3>地區學制</h3>
+    <div class="filter-chips" role="group" aria-label="地區學制">
+      ${[['tw','臺灣'],['us','美國'],['us-block','美國 Block'],['uk','英國']].map(([v,label]) => `<button data-region="${v}" class="${normalizeRegion(state.settings.region) === v ? 'active' : ''}">${label}</button>`).join('')}
+    </div>
+    <p class="muted small">影響學期起始日與節次時間範本，不會改你已排好的課表。</p>
   </div>
   <div class="panel"><h2 style="margin-top:0">照片整理</h2>
     <p class="muted small">匯入時會用內容雜湊自動跳過重複照片。已經匯入的重複副本可以在這裡一次清掉：
@@ -1282,6 +1287,10 @@ function bindSettings() {
   document.querySelectorAll('[data-language]').forEach(b => b.onclick = async () => {
     state.settings.language = b.dataset.language;
     await saveState(); applyI18n(currentLang(state.settings)); render();
+  });
+  document.querySelectorAll('[data-region]').forEach(b => b.onclick = async () => {
+    state.settings.region = b.dataset.region;
+    await saveState(); toast('地區學制已更新'); render();
   });
   $('#setDupCleanup').onclick = duplicateCleanup;
   $('#setImportPdf').onclick = () => $('#pdfInput').click();
@@ -1869,7 +1878,24 @@ async function recognizeSchedule(canvas, imageUrl, { onAdjust = null } = {}) {
       status.textContent = '辨識中…';
       const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
       const words = await recognizeWords(worker, blob);
-      ({ cells } = mapWordsToCells(words, canvas.width, canvas.height));
+      let cal = [...parseCalendarSchedule(words), ...parseUniversitySchedule(words)];
+      if (cal.length < 3) cal = parseAnySchedule(words);
+      if (cal.length >= 3) {
+        method = '行事曆式課表辨識';
+        cells = new Map();
+        const periods = periodsForRegion(state.settings.region);
+        for (const c of cal) {
+          let pi = 0, best = 1e9;
+          periods.forEach((p, i) => {
+            const d = Math.abs(timeToMinutes(p.start) - timeToMinutes(c.start));
+            if (d < best) { best = d; pi = i; }
+          });
+          const key = `${c.weekday}-${pi + 1}`;
+          if (!cells.has(key)) cells.set(key, { text: c.name, text2: '', confidence: 80, raw: `${c.start}-${c.end}`, uncertain: true });
+        }
+      } else {
+        ({ cells } = mapWordsToCells(words, canvas.width, canvas.height));
+      }
     }
     close();
     const filled = [...cells.values()].filter(c => c.text).length;
@@ -1908,7 +1934,7 @@ function scheduleConfirmGrid(cells, title, { imageUrl = null, notice = '', onAdj
       };
     }
   }
-  const times = DEFAULT_PERIODS.map(p => ({ period: p.period, start: p.start, end: p.end }));
+  const times = periodsForRegion(state.settings.region).map(p => ({ period: p.period, start: p.start, end: p.end }));
 
   const { root, close } = openModal(`
     <div class="confirm-head">
@@ -2511,7 +2537,7 @@ async function oneClickImport() {
     return;
   }
   // 原生查詢先以目前範圍起始日下推條件；JS 再擋一層，口徑以 totalCount 對照
-  let scannedStartMs = importRangeStartMs(importRange()) ?? 0;
+  let scannedStartMs = importRangeStartMs(importRange(), new Date(), state.settings.region) ?? 0;
   const { root: scanRoot, close: closeScan } = openModal(`<h2>掃描相機相簿中…</h2>
     <p class="small">範圍：${rangeStartLabel()}。只在本機比對拍攝時間與課表，不上傳任何照片。</p>`);
   let result = await scanMediaStore(scannedStartMs);

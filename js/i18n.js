@@ -38,7 +38,7 @@ export const EN = {
   '週一': 'Mon', '週二': 'Tue', '週三': 'Wed', '週四': 'Thu', '週五': 'Fri', '週六': 'Sat', '週日': 'Sun',
   '學期': 'Semester', '目前學期': 'Current semester', '新增學期': 'New semester',
   '危險區': 'Danger zone', '清除全部資料': 'Clear all data',
-  '關於': 'About', '目前版本': 'Version',
+  '關於': 'About', '目前版本': 'Version', '地區學制': 'Region / school system', '臺灣': 'Taiwan', '美國': 'United States', '英國': 'United Kingdom', '地區學制已更新': 'Region updated', '影響學期起始日與節次時間範本，不會改你已排好的課表。': 'Affects term start dates and period templates. Your existing timetable is unchanged.',
   '今天的課、待複習與最近動態都在這裡。': "Today's classes, reviews and recent activity.",
   '本週課程': 'Classes this week', '尚未開始': 'Not started', '本學期累計': 'This term total',
   '最近 7 天沒有新增照片。': 'No new photos in the last 7 days.', '待辦': 'To-do',

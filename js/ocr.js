@@ -64,6 +64,17 @@ export const SUBJECT_DICTIONARY = [
   '體育', '美術', '音樂', '健康與護理', '全民國防教育', '生涯規劃', '生命教育',
   '家政', '生活科技', '本土語文', '第二外國語', '選修', '彈性學習', '高二彈性', '高一彈性', '高三彈性',
   '班會', '週會社團', '社團活動', '團體活動', '自主學習', '多元選修', '校訂必修', '加深加廣',
+  // 大學常見
+  '演算法', '作業系統', '資料結構', '計算機網路', '計算機組織', '編譯器', '資料庫',
+  '機器學習', '深度學習', '人工智慧', '機率與統計', '線性代數', '微積分', '離散數學',
+  '資訊專題', '專題實作', '導師時間', '通識', '程式設計', '物件導向', '軟體工程',
+  // English subjects (US/UK timetables)
+  'English', 'English Literature', 'Mathematics', 'Maths', 'Algebra', 'Geometry', 'Calculus',
+  'Biology', 'Chemistry', 'Physics', 'Science', 'History', 'Geography', 'Social Studies',
+  'Computer Science', 'Art', 'Music', 'Drama', 'Physical Education', 'Health',
+  'Spanish', 'French', 'German', 'Latin', 'Economics', 'Psychology', 'Sociology',
+  'Government', 'Civics', 'Study Hall', 'Homeroom', 'Advisory', 'Lunch',
+  'Design Technology', 'Food Technology', 'Religious Studies', 'Citizenship',
 ];
 
 const normalizeOcrText = s => String(s || '')
@@ -781,4 +792,179 @@ export function autoDetectTable(src) {
     method: best.validated ? '自動偵測課表範圍' : '自動偵測（未確認格線）',
     debug: debug.sort((a, b) => b.score - a.score).slice(0, 8),
   };
+}
+
+/**
+ * 行事曆式課表（美國大學常見）：星期欄位 + 不規則時間色塊。
+ * 從 OCR words 找「9:00 AM - 10:15 AM」時間範圍，科目取其後同欄文字，
+ * 星期由色塊 x 位置對照表頭 MONDAY..FRIDAY 欄位決定。
+ * 回傳 [{weekday(1-5), start:'HH:MM', end:'HH:MM', name}]，找不到回 []。
+ */
+export function parseCalendarSchedule(words) {
+  const items = (words || []).filter(w => w && w.text && w.bbox)
+    .map(w => ({ text: String(w.text).trim(), x: (w.bbox.x0 + w.bbox.x1) / 2, y: (w.bbox.y0 + w.bbox.y1) / 2, x0: w.bbox.x0 }))
+    .filter(w => w.text);
+  const dayNames = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+  const headers = [];
+  for (const w of items) {
+    const idx = dayNames.indexOf(w.text.toUpperCase());
+    if (idx >= 0) headers.push({ weekday: idx + 1, x: w.x, y: w.y });
+  }
+  if (headers.length < 3) return [];
+  headers.sort((a, b) => a.x - b.x);
+  const headerY = Math.max(...headers.map(h => h.y));
+  const colWidth = headers.length > 1 ? (headers[headers.length - 1].x - headers[0].x) / (headers.length - 1) : 200;
+  const weekdayOf = x => {
+    let best = headers[0];
+    for (const h of headers) if (Math.abs(h.x - x) < Math.abs(best.x - x)) best = h;
+    return best.weekday;
+  };
+  const to24 = (h, m, ap) => {
+    let hh = Number(h) % 12;
+    if (/pm/i.test(ap)) hh += 12;
+    return `${String(hh).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+  // 依 y 分行、x 排序，拼成行文字找時間範圍
+  const sorted = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const w of sorted) {
+    const line = lines.find(l => Math.abs(l.y - w.y) < 12);
+    if (line) { line.words.push(w); } else lines.push({ y: w.y, words: [w] });
+  }
+  const rangeRe = /(\d{1,2}):(\d{2})\s*(AM|PM)?\s*[-–—]\s*(\d{1,2}):(\d{2})\s*(AM|PM)/i;
+  const results = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.y <= headerY) continue;
+    const text = line.words.sort((a, b) => a.x - b.x).map(w => w.text).join(' ');
+    const m = rangeRe.exec(text);
+    if (!m) continue;
+    const startAp = m[3] || m[6];
+    const start = to24(m[1], m[2], startAp);
+    const end = to24(m[4], m[5], m[6]);
+    const cx = line.words[0].x;
+    const weekday = weekdayOf(cx);
+    // 科目：接下來 1-2 行、同欄（x 距離 < colWidth*0.6）的文字
+    const nameParts = [];
+    for (let j = i + 1; j < Math.min(i + 3, lines.length); j++) {
+      const parts = lines[j].words.filter(w => Math.abs(w.x - cx) < colWidth * 0.6)
+        .sort((a, b) => a.x - b.x).map(w => w.text);
+      const joined = parts.join(' ').trim();
+      if (!joined || rangeRe.test(joined)) break;
+      if (/^(ENG|SCI|HUM|LIB|Prof\.?|Dr\.?|TA)\b/i.test(joined)) break;
+      nameParts.push(joined);
+      if (nameParts.join(' ').length > 40) break;
+    }
+    const name = nameParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (name) results.push({ weekday, start, end, name });
+  }
+  return results;
+}
+
+
+/**
+ * 臺灣大學課表：星期欄位 + 節次列，色塊跨多節，科目不在高中字典裡。
+ * 用表頭星期定欄、左欄節次時間定列，科目行依位置歸欄歸節，
+ * 同科連續節次合併成一段。回傳同 parseCalendarSchedule 格式。
+ */
+export function parseUniversitySchedule(words) {
+  const items = (words || []).filter(w => w && w.text && w.bbox)
+    .map(w => ({ text: String(w.text).trim(), x: (w.bbox.x0 + w.bbox.x1) / 2, y: (w.bbox.y0 + w.bbox.y1) / 2 }))
+    .filter(w => w.text);
+  const dayZh = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+  const headers = [];
+  for (const w of items) {
+    const idx = dayZh.findIndex(d => w.text.includes(d));
+    if (idx >= 0) headers.push({ weekday: idx + 1, x: w.x, y: w.y });
+  }
+  if (headers.length < 3) return [];
+  headers.sort((a, b) => a.x - b.x);
+  const headerY = Math.max(...headers.map(h => h.y));
+  const colWidth = (headers[headers.length - 1].x - headers[0].x) / (headers.length - 1);
+  // 節次列：左欄「08:10 - 09:00」這類時間範圍，x 在第一欄左邊
+  const rangeRe = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/;
+  const sorted = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const w of sorted) {
+    const line = lines.find(l => Math.abs(l.y - w.y) < 12);
+    if (line) line.words.push(w); else lines.push({ y: w.y, words: [w] });
+  }
+  const periods = [];
+  for (const line of lines) {
+    const text = line.words.sort((a, b) => a.x - b.x).map(w => w.text).join(' ');
+    const m = rangeRe.exec(text);
+    if (m && line.words[0].x < headers[0].x - colWidth * 0.3) {
+      periods.push({ y: line.y, start: `${m[1].padStart(2, '0')}:${m[2]}`, end: `${m[3].padStart(2, '0')}:${m[4]}` });
+    }
+  }
+  if (!periods.length) return [];
+  periods.sort((a, b) => a.y - b.y);
+  const skipRe = /教授|必修|選修|通識$|午休|LUNCH|導師|教室|實驗室|學分|星期|第\s*\d+\s*節|中午/;
+  const cells = [];
+  for (const line of lines) {
+    if (line.y <= headerY) continue;
+    for (const w of line.words) {
+      if (w.x < headers[0].x - colWidth * 0.3) continue;
+      if (skipRe.test(w.text) || rangeRe.test(w.text)) continue;
+      if (!/[\u4e00-\u9fffA-Za-z]{2,}/.test(w.text)) continue;
+      let best = headers[0];
+      for (const h of headers) if (Math.abs(h.x - w.x) < Math.abs(best.x - w.x)) best = h;
+      let period = periods[0];
+      for (const p of periods) if (Math.abs(p.y - w.y) < Math.abs(period.y - w.y)) period = p;
+      cells.push({ weekday: best.weekday, name: w.text, start: period.start, end: period.end, y: w.y });
+    }
+  }
+  // 同星期同科名合併（跨節色塊科目只出現一次，時間取涵蓋節次推估：科目行所在節起，
+  // 下一同欄科目或表格底為止——保守版只用所在節，確認畫面可改）
+  const seen = new Set(); const out = [];
+  for (const c of cells.sort((a, b) => a.weekday - b.weekday || a.y - b.y)) {
+    const key = `${c.weekday}|${c.name}|${c.start}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ weekday: c.weekday, start: c.start, end: c.end, name: c.name });
+  }
+  return out;
+}
+
+/**
+ * 通用兜底：任何版面。找星期表頭定欄、時間範圍定起訖、
+ * 科目字典或課程代碼定課名，位置最近者配對。
+ */
+export function parseAnySchedule(words) {
+  const items = (words || []).filter(w => w && w.text && w.bbox)
+    .map(w => ({ text: String(w.text).trim(), x: (w.bbox.x0 + w.bbox.x1) / 2, y: (w.bbox.y0 + w.bbox.y1) / 2 }))
+    .filter(w => w.text);
+  const dayMap = { MONDAY:1, TUESDAY:2, WEDNESDAY:3, THURSDAY:4, FRIDAY:5, SATURDAY:6, SUNDAY:7,
+    MON:1, TUE:2, WED:3, THU:4, FRI:5, SAT:6, SUN:7,
+    '星期一':1,'星期二':2,'星期三':3,'星期四':4,'星期五':5,'星期六':6,'星期日':7,
+    '週一':1,'週二':2,'週三':3,'週四':4,'週五':5,'週六':6,'週日':7 };
+  const headers = [];
+  for (const w of items) {
+    const wd = dayMap[w.text.toUpperCase()] || dayMap[w.text];
+    if (wd) headers.push({ weekday: wd, x: w.x, y: w.y });
+  }
+  if (headers.length < 2) return [];
+  const weekdayOf = x => headers.reduce((b, h) => Math.abs(h.x - x) < Math.abs(b.x - x) ? h : b).weekday;
+  const sorted = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const w of sorted) {
+    const line = lines.find(l => Math.abs(l.y - w.y) < 12);
+    if (line) line.words.push(w); else lines.push({ y: w.y, words: [w] });
+  }
+  const rangeRe = /(\d{1,2}):(\d{2})\s*(AM|PM)?\s*[-–—~]\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i;
+  const to24 = (h, m, ap) => { let hh = Number(h) % 12; if (/pm/i.test(ap || '')) hh += 12; if (!ap) hh = Number(h); return `${String(hh).padStart(2,'0')}:${m}`; };
+  const out = [];
+  for (const line of lines) {
+    const text = line.words.sort((a, b) => a.x - b.x).map(w => w.text).join(' ');
+    const { subjects } = extractSubjects(text);
+    const code = /\b([A-Z]{2,4})\s?(\d{3}[A-Z]?)\b/.exec(text);
+    const name = subjects[0] || (code ? `${code[1]} ${code[2]}` : '');
+    if (!name) continue;
+    const m = rangeRe.exec(text);
+    const cx = line.words[0].x;
+    out.push({ weekday: weekdayOf(cx), start: m ? to24(m[1], m[2], m[3] || m[6]) : '08:00',
+      end: m ? to24(m[4], m[5], m[6]) : '08:50', name });
+  }
+  const seen = new Set();
+  return out.filter(c => { const k = `${c.weekday}|${c.start}|${c.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
 }
