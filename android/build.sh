@@ -104,8 +104,8 @@ PY
   --java "$BUILD/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 31 \
-  --version-name 2.1.0 \
+  --version-code 32 \
+  --version-name 2.1.1 \
   "$BUILD/res/res.zip"
 
 # --- Java -> dex ---
@@ -127,7 +127,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=Android Debug,O=kexia,C=TW"
 fi
 
-OUT="$ROOT/kexia-2.1.0.apk"
+OUT="$ROOT/kexia-2.1.1.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASSWORD:-android}" --key-pass "pass:${KEY_PASSWORD:-android}" \
   --out "$OUT" "$BUILD/aligned.apk"
 

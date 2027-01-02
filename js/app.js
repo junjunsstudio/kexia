@@ -21,7 +21,7 @@ import {
   createOcrWorker, recognizeWords, mapWordsToCells, parseCalendarSchedule, parseUniversitySchedule, parseAnySchedule, detectGrid, cleanCellText, clearOcrCache, warpPerspective, autoDetectTable,
 } from './ocr.js';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 // 主題配色：localStorage 先行（index.html 開頁前就套用防閃爍），
 // settings.theme 隨完整備份/設定 JSON 走，舊備份缺欄位時 normalizeTheme 補預設藍。
 function applyTheme(id, { save = true } = {}) {

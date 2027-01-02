@@ -103,6 +103,79 @@ export const EN = {
   '暖紙': 'Warm paper', '暖墨': 'Warm ink', '活頁索引': 'Binder index',
   '三種版面都能配淺色或深色。B 暖墨建議深色，A／C 建議淺色，自由選。': 'All three styles work in light or dark. B suits dark; A/C suit light.',
 
+  '一鍵匯入上課照片': 'One-tap import class photos', '掃描相機相簿中…': 'Scanning camera roll…',
+  '學期管理': 'Semesters', '學期改名': 'Rename semester', '學期名稱': 'Semester name',
+  '新增調課／代課例外': 'Add schedule exception', '正在辨識課表…': 'Recognizing timetable…',
+  '讀取備份中…': 'Reading backup…', '輸入密碼': 'Enter password', '備份密碼': 'Backup password',
+  '再輸入一次密碼': 'Enter password again', '主要科目': 'Primary subject', '主題色': 'Theme color',
+  '圖示': 'Icon', '日期': 'Date', '星期': 'Weekday', '標題': 'Title', '科目名稱': 'Subject name',
+  '開始': 'Start', '結束': 'End', '自訂起始日期': 'Custom start date', '儲存': 'Save', '刪除': 'Delete',
+  '回首頁': 'Home', '好': 'OK', '允許通知權限': 'Allow notifications', '先不要': 'Not now',
+  '停課': 'No classes', '備份失敗': 'Backup failed', '備份已取消': 'Backup cancelled',
+  '匯入完成': 'Import done', '匯入已取消': 'Import cancelled', '匯入方式': 'Import method',
+  '再次確認': 'Confirm again', '切換學期': 'Switch semester', '刪除學期': 'Delete semester',
+  '刪除照片': 'Delete photo', '前後緩衝': 'Time buffer', '加密中…': 'Encrypting…',
+  '匯入': 'Import', '全部清空': 'Clear everything', '其他學期不受影響。': 'Other semesters are unaffected.',
+  '持久儲存保護': 'Persistent storage', '目前學期': 'Current semester', '移動到…': 'Move to…',
+  '第一科': 'First subject', '第一科目': 'First subject', '載入體驗範例': 'Load demo',
+  '重新掃描相機相簿中…': 'Rescanning camera roll…', 'PDF 筆記': 'PDF notes',
+  'PDF 匯入已取消': 'PDF import cancelled', '不是有效的 PDF 檔': 'Not a valid PDF file',
+  '不會上傳': 'Never uploaded', '不選': 'None', '上次備份': 'Last backup',
+  '來源科目（課表上的名稱）': 'Source subject (name on timetable)',
+  '依檔案時間自動分類': 'File by file time', '全部學期、課表、科目、設定與照片原圖': 'All semesters, timetables, subjects, settings and originals',
+  '匯入設定 JSON': 'Import settings JSON', '匯出設定 JSON（不含照片）': 'Export settings JSON (no photos)',
+  '匯出每日提醒（.ics 行事曆）': 'Export daily reminder (.ics)',
+  '手動調整辨識範圍': 'Adjust recognition area', '掃描重複照片中…': 'Scanning duplicates…',
+  '看原圖核對（點開，可放大捲動）': 'View original to check (tap to zoom)',
+  '手動歸屬': 'Manual assignment', '未分類照片': 'Unsorted photos',
+  '把每堂課，收進對的格子': 'Every class, in its right box',
+  '設定': 'Settings', '課表、照片保存、提醒與備份都在這裡。': 'Timetable, photo storage, reminders and backup.',
+  '今日簽到': 'Daily check-in', '每天開啟整理照片、複習重點，連勝才有意義。': 'Open daily, sort photos, review highlights.',
+
+  '建議用 Android APK：一鍵匯入相簿、每日提醒、離線使用都最完整。APK 安裝時經 Google Play Protect 掃描，通過後可正常使用；照片只存本機，不上傳。': 'The Android APK is recommended: one-tap album import, daily reminders, full offline use. Photos stay on this device, never uploaded.',
+  '匯出完整備份（換手機／防遺失）': 'Export full backup (new phone / safety)', '尚未備份': 'No backup yet',
+  '搜尋科目、教室或 PDF 標題…': 'Search subjects, rooms or PDF titles…', '依科目': 'By subject',
+  '依日期': 'By date', '依星號': 'By star', '依標籤': 'By tag', '這裡還沒有照片': 'No photos yet',
+  '點右下角 + 匯入照片，或到「設定」載入示範資料先看看。照片會自動依課表歸到科目與堂次。': 'Tap + to import photos, or load demo data in Settings. Photos are filed by subject and period automatically.',
+  '課程照片': 'Class photos', '選取多張': 'Select multiple', '匯入 PDF': 'Import PDF',
+  '還沒有課表': 'No timetable yet',
+  '匯入課表檔（Excel／CSV／圖片），或到「設定」載入示範課表。匯入後這裡會顯示每週課表，照片也會依上課時間自動歸類。': 'Import a timetable file (Excel/CSV/image), or load the demo in Settings. Your weekly timetable will appear here.',
+  '載入示範（範例課表＋4 則筆記）': 'Load demo (sample timetable + 4 notes)',
+  '還沒有複習內容': 'Nothing to review yet',
+  '匯入照片後，這裡會依科目整理每天的筆記，方便考前快速瀏覽。也可以到「設定」載入示範資料先看看。': 'After importing, notes are organized by subject for quick exam review. Or load demo data in Settings.',
+  '每學期各自的課表、科目、照片與匯入紀錄；科目別名全域共用。切換學期在首頁上方。': 'Each semester has its own timetable, subjects, photos and import history. Aliases are shared. Switch semesters at the top of Home.',
+  'A 暖紙': 'A Warm paper', 'B 暖墨': 'B Warm ink', 'C 活頁索引': 'C Binder index',
+  '暖紙底（深色暖深底）、深藍綠主色、科目色票索引': 'Warm paper, deep teal accent, subject color index',
+  '芥末金主色、編輯排版（深色暖黑底）': 'Mustard gold accent, editorial layout',
+  '襯線大標、黑白索引標記（深色為白）': 'Serif headlines, black-and-white index marks',
+  '美國 Block': 'US Block',
+  '匯入時會用內容雜湊自動跳過重複照片。已經匯入的重複副本可以在這裡一次清掉：保留有星號／備註／手動分類的那張（資訊會合併，不遺失），其餘只刪 App 內副本，不動相簿原圖。': 'Duplicates are skipped by content hash on import. Clean existing duplicates here: the starred/noted/manually filed copy is kept (info merged), others are removed from the app only.',
+  '上學期自 9/1、下學期自 2/1 起算（預設，避免匯入多年前的舊照片）': 'Fall from Sep 1, spring from Feb 1 (default, avoids importing years-old photos)',
+  '含今天共 30 天': 'Last 30 days including today', '含今天共 90 天': 'Last 90 days including today',
+  '只匯入這天（含）之後拍的照片': 'Only photos taken on/after this date',
+  '不限制日期，相簿裡上課時間的照片全都會列入': 'No date limit; all class-time photos included',
+  '移除別名只影響之後的匯入，已合併過去的照片不會自動搬回來。': 'Removing an alias only affects future imports; merged photos stay.',
+  '目前沒有可轉的照片（都已是引用模式，或沒有相簿編號）。': 'No photos to convert (already referenced, or no album ID).',
+  '尚未取得持久儲存保護，空間不足時資料可能被系統回收。把本頁加入主畫面、或改用 Android APK，較不易被回收；也請定期做完整備份。': 'Persistent storage not granted; data may be reclaimed when space is low. Add to home screen or use the APK, and back up regularly.',
+  '每日定時提醒': 'Daily reminder', '每天在設定時間提醒簽到、匯入照片與複習。': 'Reminds you daily to check in, import and review.',
+  '提醒由系統定時通知，App 關閉也會照常提醒；也可以匯出 .ics 加入手機行事曆。': 'System notifications fire even when the app is closed; or export .ics to your calendar.',
+  '清除 PDF 模組快取（省空間）': 'Clear PDF module cache', '從備份還原': 'Restore from backup',
+  '備份提醒（超過 14 天未備份、備份後新增 50 項，或從未備份且已有 20 項時，首頁提醒）': 'Backup reminder (14 days, 50 new items, or never backed up with 20+ items)',
+  '換手機轉移：① 在舊手機按「匯出完整備份」存好備份檔；② 把備份檔傳到新手機；③ 在新手機按「從備份還原」選該檔案（覆蓋還原可完整搬移）。': 'New phone: 1) Export full backup on old phone; 2) transfer the file; 3) Restore from backup on the new phone.',
+  '備份檔裡是你的全部照片和 PDF，保管好，別傳給不信任的人。可以設密碼加密（AES-256），但密碼忘了就還原不了。': 'The backup contains all your photos and PDFs. Keep it safe. Optional AES-256 password; forgotten password means no restore.',
+  '清除 OCR 模型快取（省空間）': 'Clear OCR model cache',
+  '照片與課表只存在這台裝置。清除 App 資料或解除安裝會一併刪掉，請定期做完整備份。': 'Photos and timetable live only on this device. Clearing app data or uninstalling deletes them; back up regularly.',
+  '清空全部本機資料': 'Clear all local data',
+  '裝 APK 時 Play Protect 可能跳掃描或警示，每台手機畫面不太一樣。不放心的話，確認是從 GitHub Releases 下載的、核對 SHA-256 再決定裝不裝。': 'Play Protect may scan or warn during install; screens vary by phone. Verify the GitHub Releases source and SHA-256 if unsure.',
+  '照片和課表只存在這台裝置，不上傳、沒有帳號、沒有追蹤。代價是清除資料或解除安裝就沒了，記得備份。刪照片只刪 App 裡的副本，不動相簿原圖。': 'Photos and timetable stay on this device. No upload, no account, no tracking. Clearing data or uninstalling deletes them, so back up. Deleting removes only the app copy.',
+  '權限（Android 版）：': 'Permissions (Android):',
+  '相簿讀取：按一鍵匯入時才用，掃相機相簿比對課表時間，在本機比對。': 'Album: only for one-tap import, matched on-device.',
+  '網路：第一次下載 OCR 引擎，之後離線。辨識在本機跑。': 'Network: first OCR engine download, then offline. Recognition runs on-device.',
+  '通知：開每日提醒才用，排程在本機。': 'Notifications: only for the daily reminder, scheduled on-device.',
+  '不用相機、麥克風、位置、聯絡人。': 'No camera, microphone, location or contacts.',
+  '程式碼公開在 GitHub，可以自己看它怎麼處理照片：': 'Source is public on GitHub; see how photos are handled:',
+  '一': 'Mon', '二': 'Tue', '三': 'Wed', '四': 'Thu', '五': 'Fri', '六': 'Sat', '日': 'Sun',
+
 };
 const ATTRS = ['placeholder', 'aria-label', 'title'];
 export function currentLang(settings) {
@@ -110,6 +183,7 @@ export function currentLang(settings) {
   return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }
 let observer = null;
+const SUBSTR = Object.entries(EN).filter(([k]) => k.length >= 2).sort((a, b) => b[0].length - a[0].length);
 export function applyI18n(lang) {
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-Hant';
   if (observer) { observer.disconnect(); observer = null; }
@@ -131,7 +205,14 @@ export function applyI18n(lang) {
           .replace(/^連續簽到 (\d+) 天$/, '$1-day streak')
           .replace(/^(\d+)\/(\d+) 堂課已完成$/, '$1/$2 classes done')
           .replace(/^已複習 (\d+) 張 · 答對率 (.+)$/, 'Reviewed $1 · Accuracy $2')
+          .replace(/^(\d+)年(\d+)月$/, (m, y, mo) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+mo-1] + ' ' + y)
+          .replace(/^(\d+) 張$/, '$1 photos')
+          .replace(/^學期管理（目前：(.+)）$/, 'Semesters (current: $1)')
+          .replace(/^已用約 ([\d.]+) MB$/, 'Used about $1 MB')
           .replace(/^(\d+) new items$/, (m, n) => n === '1' ? '1 new item' : m);
+        if (t === trimmed && /[\u4e00-\u9fff]/.test(t)) {
+          for (const [zh, en] of SUBSTR) if (t.includes(zh)) t = t.split(zh).join(en);
+        }
         if (t !== trimmed) node.nodeValue = raw.replace(trimmed, t);
       }
     }
