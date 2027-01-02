@@ -597,6 +597,16 @@ export const EN = {
   '會存一份副本進 App（可壓縮）。': ' are stored as a copy in the app.',
   '名下。': '.', '進目標': ' to the target ',
 
+  '學習筆記不只': 'Study notes are not just ', '：老師給的 PDF 講義、掃描筆記也能': ': teacher PDFs and scanned notes can also be ',
+  '，選': '; pick ', '與': ' and ', '後與': ' to mix with ', '混排。': '. ',
+  '目前支援 PDF；Word／PowerPoint 請先轉成 PDF 再': 'PDF supported; convert Word/PowerPoint to PDF first, then ',
+  '只存在這台裝置，不需要帳號。': ' stays on this device; no account needed. ',
+  '有': 'You have ', '張：漏簽一天自動用掉 1 張、連勝不中斷（那天不計入天數），用完再漏就歸零。補卡靠學習：標': ' cards: a missed day uses 1 and keeps your streak (that day does not count); miss again with none left and it resets. Earn cards by learning: star ',
+  '或寫備註各 +1點，滿 5 點換 1 張。': ' or write notes, +1 point each; 5 points = 1 card.',
+  '用掉的日子：': ' days used: ', '今天沒有排課': 'No classes today',
+  '整理：星號': ' organized: starred ', '不受時間限制，': ' has no time limit, ',
+  '與備註依範圍顯示。': ' and notes follow the range.',
+
 };
 const ATTRS = ['placeholder', 'aria-label', 'title'];
 export function currentLang(settings) {
