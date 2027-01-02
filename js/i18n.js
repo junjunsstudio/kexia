@@ -518,6 +518,40 @@ export const EN = {
   '按「取代匯入」會清掉現有課表；想合併請先取消，改用手動填課表。': 'Replace import clears the current timetable; to merge, cancel and fill in manually instead.',
   '取代匯入': 'Replace import',
 
+  '掃描相機相簿，只挑上課時間（含緩衝': 'Scans your camera roll for class-time photos (buffer ',
+  '分鐘）拍的照片匯入；範圍：': ' min); range: ',
+  '，可在設定或匯入確認視窗調整。已匯入過的自動跳過。只在本機比對，不上傳；APK 安裝時經 Google Play 安全防護掃描。': ', adjustable in Settings or the import dialog. Already-imported photos are skipped. On-device only, never uploaded.',
+  '每科都有自己的': 'Each subject has its own ', '頁：照片、備註、星號、檢查進度都在裡面。點上面的': ' page: photos, notes, stars and progress. Tap a ',
+  '卡片，或用下面的快速前往進入。': ' card above, or use quick links below.',
+  '一鍵掃描相簿、自動分類今天的課堂照片，並提醒你每科的進度。': "One tap scans your album, files today's class photos, and tracks each subject.",
+  '打卡只在本機完成，不需要帳號，也不上傳任何資料。': 'Check-in is on-device only. No account, no uploads.',
+  '天打卡熱圖': '-day check-in heatmap', '打卡': 'Checked in', '未打卡': 'Missed',
+  '每天打開': 'Open ', '按一下打卡、': ' daily, tap check-in, import ',
+  '當天照片、確認進度，連續天數會累積起來。': " today's photos, check progress, and your streak grows.",
+  '尚無': 'No ', '；設定課表後，這裡會顯示今天與本週的課。': ' yet; set up your timetable to see today and this week.',
+  '手動新增或': 'Add manually or import ', '你的每週課表；之後一鍵': ' your weekly timetable; then one-tap ',
+  '就會依時間自動分類。': ' files photos by time automatically.',
+  '整理：星號': ' organized: starred ', '不受時間限制，': ' has no time limit, ',
+  '與備註依範圍顯示。': ' and notes follow the range.',
+  '時會用內容雜湊自動': ' skips duplicates by content hash. ',
+  '已經': 'Existing ', '的重複副本可以在這裡一次清掉：保留有星號／備註／': ' duplicates can be cleaned here: keep the starred/noted/',
+  '的那張（資訊會合併，不遺失），其餘只刪 App 內的副本，不動相簿原圖。': ' copy (info merged), remove the rest from the app only.',
+  '（2026-09-01 起）': ' (from 2026-09-01)', '起）': ')',
+  '上的': ' on the ', '名和實際上課': ' name differs from the actual ',
+  '不同時（例如課輔課其實是某科），把它': ' (e.g. a tutoring period), map it in ',
+  '歸入': ' to ', '：之後': ': future ', '與': ' and ', '都會自動歸到': ' go to ',
+  '用引用模式：原圖留在相簿不壓縮，App 只存縮圖與編號，空間只算一份，不用選保存方式。相簿原圖刪掉的話': ' uses reference mode: originals stay in your album uncompressed; the app stores thumbnails and IDs only. If you delete an original, ',
+  '裡就打不開，備份時會把原圖抓進備份包。手動選的': ' cannot open it; backups include originals. Manually picked ',
+  '沒有相簿編號，會存壓縮副本在App內。': ' have no album ID and are stored as copies in the app.',
+  '開啟 PDF 時才下載閱讀模組（約': 'The PDF reader downloads on first open (about ',
+  '），之後快取離線可用；未下載前 PDF 可先': '), then works offline from cache. Before that, PDFs can still be ',
+  '存檔分類。目前狀態：': ' filed. Status: ', '。註記以向量筆畫存在本機，不改原始 PDF。': '. Annotations are vector strokes stored on-device; the original PDF is unchanged.',
+  '打包成單一備份檔，換手機或資料遺失時可完整還原。目前共': ' into one backup file for a new phone or data loss. Currently ',
+  '項（': ' items (', '張、PDF': ' photos, PDF ', '份，約': ' files, about ', '）、': '), ',
+  '個': ' ', '。新版 APK 用同一把簽名金鑰才能覆蓋安裝保留資料；下載時可以核對 Release 頁的 SHA-256。': '. New APKs use the same signing key to install over and keep data; verify SHA-256 on the Release page.',
+  '開啟未分類照片': 'Open unsorted photos', '選擇科目': 'Choose subject', '選擇時間範圍': 'Choose time range',
+  '淺色或深色': 'Light or dark', '本學期': 'This semester',
+
 };
 const ATTRS = ['placeholder', 'aria-label', 'title'];
 export function currentLang(settings) {
@@ -549,6 +583,8 @@ export function applyI18n(lang) {
           .replace(/^已複習 (\d+) 張 · 答對率 (.+)$/, 'Reviewed $1 · Accuracy $2')
           .replace(/^(\d+)年(\d+)月$/, (m, y, mo) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+mo-1] + ' ' + y)
           .replace(/^(\d+) 張$/, '$1 photos')
+          .replace(/^已用約 ([\d.]+) MB$/, 'Used about $1 MB')
+          .replace(/（/g, ' (').replace(/）/g, ')')
           .replace(/^學期管理（目前：(.+)）$/, 'Semesters (current: $1)')
           .replace(/^已用約 ([\d.]+) MB$/, 'Used about $1 MB')
           .replace(/^(\d+) new items$/, (m, n) => n === '1' ? '1 new item' : m);
